@@ -45,7 +45,7 @@
 	<ItemGroup>
 		<None Include="build\NetAI.ResxTranslator.Tasks.targets" Pack="true" PackagePath="build\" />
 		<None Include="aitranssettings.json" Pack="true" PackagePath="" Condition="Exists('aitranssettings.json')" />
-		<None Include="aisettings-schema.json" Pack="true" PackagePath="" Condition="Exists('aisettings-schema.json')" />
+		<None Include="aitranssettings-schema.json" Pack="true" PackagePath="" Condition="Exists('aitranssettings-schema.json')" />
 	</ItemGroup>
 
 	<ItemGroup>

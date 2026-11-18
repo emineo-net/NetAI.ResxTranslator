@@ -1,11 +1,12 @@
 ﻿// Input an die KI:
-//[KEY:1] Key_Name_1 ||| Source Text One
-//[KEY:2] Key_Name_2 ||| Source Text Two
+//[KEY:Key_Name_1] ||| Source Text One
+//[KEY:Key_Name_2] ||| Source Text Two
 
 //Output von der KI:
-//[KEY:1] Übersetzung Eins
-//[KEY:2] Übersetzung Zwei
+//[KEY:Key_Name_1] Übersetzung Eins
+//[KEY:Key_Name_2] Übersetzung Zwei
 
+using System.Net.Http;
 using System.Text.RegularExpressions;
 using NetAI.ResxTranslator.Core.Config;
 using NetAI.ResxTranslator.Core.Models;
@@ -14,16 +15,35 @@ namespace NetAI.ResxTranslator.Core;
 
 public class ResxTranslationOrchestrator
 {
-    private readonly ProjectResxAnalyzer _analyzer;
-    private readonly HttpClient _httpClient;
+    private static readonly Regex KeyRegex =
+        new(@"\[\s*KEY\s*:\s*(?<key>[^\]]+)\s*\]\s*(?<translation>.*)", RegexOptions.Compiled);
 
+    private readonly ProjectResxAnalyzer _analyzer;
+    private readonly HttpClient? _httpClient;
+
+    /// <param name="analyzer">Optionaler Analyzer (Default: neue Instanz).</param>
+    /// <param name="httpClient">Optionaler, extern verwalteter HttpClient für die LLM-Aufrufe.</param>
     public ResxTranslationOrchestrator(ProjectResxAnalyzer? analyzer = null, HttpClient? httpClient = null)
     {
         _analyzer = analyzer ?? new ProjectResxAnalyzer();
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(6000) };
+        _httpClient = httpClient;
     }
 
-    public async Task<ResxTranslationResult> ProcessProject(string projectDir, TranslatorConfig settings, Action<string>? logInfo = null)
+    /// <summary>
+    ///     Komfort-Überladung: nimmt die komplette, per <see cref="AiSettingsLoader" /> geladene Konfiguration.
+    /// </summary>
+    public Task<ResxTranslationResult> ProcessProject(string projectDir, AiTestingConfig config, Action<string>? logInfo = null)
+    {
+        return ProcessProject(projectDir, config.Translator ?? new TranslatorConfig(), logInfo, config.AiConfiguration);
+    }
+
+    /// <summary>
+    ///     Füllt fehlende Übersetzungen in allen .resx-Dateien unterhalb von <paramref name="projectDir" />.
+    ///     Bereits vorhandene (nicht leere) Werte werden nie verändert.
+    /// </summary>
+    /// <param name="connection">aiConfiguration aus aitranssettings.json; <c>null</c> = Defaults (http://localhost:8081/).</param>
+    public async Task<ResxTranslationResult> ProcessProject(string projectDir, TranslatorConfig settings, Action<string>? logInfo = null,
+        LlmConnectionSettings? connection = null)
     {
         try
         {
@@ -65,67 +85,39 @@ public class ResxTranslationOrchestrator
                 }
             }
 
-            foreach (var currentFile in parsedResources)
+            LocalLlmClient llmClient;
+            try
             {
-                try
+                llmClient = new LocalLlmClient(connection, _httpClient);
+            }
+            catch (Exception ex)
+            {
+                return ResxTranslationResult.Fail($"Invalid aiConfiguration: {ex.Message}");
+            }
+
+            logInfo?.Invoke($"[AI-Translator] LLM endpoint: {llmClient.Settings.BaseUrl} (model '{llmClient.Settings.Model}')");
+
+            // Gruppen = gleiche Basis-Ressource im selben Ordner (Resources.resx, Resources.de.resx, …)
+            var groups = parsedResources.GroupBy(
+                f => Path.Combine(Path.GetDirectoryName(f.FilePath) ?? string.Empty, _analyzer.GetBaseResourceName(f.FileName)),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var group in groups)
+            {
+                var filesInGroup = group.ToList();
+                var sourceFile = SelectSourceFile(filesInGroup, projectDefaultLang);
+
+                foreach (var currentFile in filesInGroup)
                 {
-                    var fileLang = _analyzer.GetLanguageFromFileName(currentFile.FilePath);
-
-                    if (fileLang == "neutral")
+                    try
                     {
-                        fileLang = projectDefaultLang;
+                        await TranslateFile(currentFile, sourceFile, filesInGroup, projectDefaultLang, settings, llmClient, logInfo)
+                            .ConfigureAwait(false);
                     }
-
-                    var missingTranslations = currentFile.Entries.Where(e => !e.HasTranslation).ToList();
-
-                    // ==========================================
-                    // LOGIK IN DIE API VERSCHOBEN AB HIER
-                    // ==========================================
-                    if (missingTranslations.Any())
+                    catch (Exception ex)
                     {
-                        logInfo?.Invoke(
-                            $"[AI-Translator] File '{currentFile.FileName}' recognized as language '{fileLang}'. {missingTranslations.Count} gaps found. Requesting API translation...");
-
-                        // 1. DTO-Payload aufbauen
-                        var requestData = new ApiTranslationRequest
-                        {
-                            TargetLanguage = fileLang,
-                            Items = missingTranslations.Select(entry => new ApiTranslationItem
-                            {
-                                Key = entry.Key, SourceText = FindSourceTextForKey(entry.Key, currentFile, parsedResources)
-                            }).ToList()
-                        };
-
-                        // 2. Synchroner API-Aufruf (Nutzt Newtonsoft, da .NET Standard 2.0)
-                        var apiResponse = await CallTranslationApi(requestData);
-
-                        if (!apiResponse.IsSuccess)
-                        {
-                            logInfo?.Invoke($"[AI-Translator Error] API translation failed: {apiResponse.ErrorMessage}");
-                            continue;
-                        }
-
-                        // 3. Antworten wieder in die ResxEntries mappen
-                        foreach (var entry in missingTranslations)
-                        {
-                            if (apiResponse.Translations.TryGetValue(entry.Key, out var translatedText))
-                            {
-                                entry.Value = translatedText;
-                            }
-                            else
-                            {
-                                logInfo?.Invoke($"[AI-Translator Warning] Missing translation from API for key '{entry.Key}'");
-                                entry.Value = $"[Translation missing for '{entry.Key}']";
-                            }
-                        }
-
-                        // 4. Direkt wegschreiben
-                        _analyzer.SaveTranslations(currentFile.FilePath, missingTranslations, logInfo);
+                        logInfo?.Invoke($"[AI-Translator Error] Error processing file '{currentFile.FilePath}': {ex.Message}");
                     }
-                }
-                catch (Exception ex)
-                {
-                    logInfo?.Invoke($"[AI-Translator Error] Error processing file '{currentFile.FilePath}': {ex.Message}");
                 }
             }
 
@@ -137,23 +129,112 @@ public class ResxTranslationOrchestrator
         }
     }
 
-    private async Task<ApiTranslationResponse> CallTranslationApi(ApiTranslationRequest request)
+    private async Task TranslateFile(ResxFileInfo currentFile, ResxFileInfo sourceFile, List<ResxFileInfo> filesInGroup,
+        string projectDefaultLang, TranslatorConfig settings, LocalLlmClient llmClient, Action<string>? logInfo)
     {
-        var localLlmClient = new LocalLlmClient();
+        var fileLang = _analyzer.GetLanguageFromFileName(currentFile.FilePath);
+        if (fileLang == "neutral")
+        {
+            fileLang = projectDefaultLang;
+        }
+
+        // 1. Leere Einträge, die in der Datei schon existieren
+        var missing = currentFile.Entries.Where(e => !e.HasTranslation).ToList();
+
+        // 2. Schlüssel, die in der Quelldatei einen Text haben, in dieser Sprachdatei aber ganz fehlen
+        if (!ReferenceEquals(currentFile, sourceFile))
+        {
+            var existingKeys = new HashSet<string>(currentFile.Entries.Select(e => e.Key), StringComparer.Ordinal);
+            missing.AddRange(sourceFile.Entries
+                .Where(e => e.HasTranslation && !existingKeys.Contains(e.Key))
+                .Select(e => new ResxEntry { Key = e.Key, Value = string.Empty, HasTranslation = false }));
+        }
+
+        if (missing.Count == 0)
+        {
+            return;
+        }
+
+        logInfo?.Invoke(
+            $"[AI-Translator] File '{currentFile.FileName}' recognized as language '{fileLang}'. {missing.Count} gaps found. Requesting API translation...");
+
+        var requestData = new ApiTranslationRequest
+        {
+            TargetLanguage = fileLang,
+            Items = missing.Select(entry => new ApiTranslationItem
+            {
+                Key = entry.Key,
+                SourceText = FindSourceTextForKey(entry.Key, sourceFile, filesInGroup)
+            }).ToList()
+        };
+
+        var apiResponse = await CallTranslationApi(requestData, llmClient).ConfigureAwait(false);
+        if (!apiResponse.IsSuccess)
+        {
+            logInfo?.Invoke($"[AI-Translator Error] API translation failed: {apiResponse.ErrorMessage}");
+            return;
+        }
+
+        // Nur tatsächlich gelieferte Übersetzungen schreiben. Fehlende Antworten bleiben leer bzw.
+        // fehlen weiterhin und werden beim nächsten Lauf erneut angefragt – keine Platzhaltertexte.
+        var translated = new List<ResxEntry>();
+        var notReturned = new List<string>();
+        foreach (var entry in missing)
+        {
+            if (apiResponse.Translations.TryGetValue(entry.Key, out var translatedText) && !string.IsNullOrWhiteSpace(translatedText))
+            {
+                entry.Value = translatedText;
+                entry.HasTranslation = true;
+                translated.Add(entry);
+            }
+            else
+            {
+                notReturned.Add(entry.Key);
+            }
+        }
+
+        if (notReturned.Count > 0)
+        {
+            logInfo?.Invoke(
+                $"[AI-Translator Warning] '{currentFile.FileName}': no translation returned for {notReturned.Count} key(s), left untouched for the next run: {string.Join(", ", notReturned.Take(10))}{(notReturned.Count > 10 ? ", …" : string.Empty)}");
+        }
+
+        if (translated.Count > 0)
+        {
+            var written = _analyzer.SaveTranslations(currentFile.FilePath, translated, logInfo);
+            logInfo?.Invoke($"[AI-Translator] '{currentFile.FileName}': {written} translation(s) written.");
+        }
+
+        // Neu hinzugefügte Schlüssel in der In-Memory-Sicht nachziehen
+        var known = new HashSet<string>(currentFile.Entries.Select(e => e.Key), StringComparer.Ordinal);
+        currentFile.Entries.AddRange(translated.Where(e => !known.Contains(e.Key)));
+    }
+
+    /// <summary>
+    ///     Quelle für Schlüsselmenge und Ausgangstexte: die neutrale Datei, sonst die Datei der Standardsprache,
+    ///     sonst die vollständigste Datei der Gruppe.
+    /// </summary>
+    private ResxFileInfo SelectSourceFile(List<ResxFileInfo> filesInGroup, string projectDefaultLang)
+    {
+        return filesInGroup.FirstOrDefault(f => _analyzer.GetLanguageFromFileName(f.FilePath) == "neutral")
+               ?? filesInGroup.FirstOrDefault(f =>
+                   string.Equals(_analyzer.GetLanguageFromFileName(f.FilePath), projectDefaultLang, StringComparison.OrdinalIgnoreCase))
+               ?? filesInGroup.OrderByDescending(f => f.Entries.Count(e => e.HasTranslation)).First();
+    }
+
+    private static async Task<ApiTranslationResponse> CallTranslationApi(ApiTranslationRequest request, LocalLlmClient llmClient)
+    {
         var builder = new TranslationPromptBuilder();
 
         // --- SCHRITT 1: DOMÄNEN-ANALYSE ---
         var (analysisPrompt, analysisInput) = builder.BuildDomainAnalysisPrompt(request);
+        var rawDomain = await llmClient.AskAsync(analysisInput, analysisPrompt).ConfigureAwait(false);
 
-        // Aufruf: userMessage zuerst, systemMessage als zweiter Parameter
-        var rawDomain = await localLlmClient.AskAsync(analysisInput, analysisPrompt);
-
-        // Sicherheitsgurt: Bereinige den Output des lokalen LLMs von "Geister-Präfixen"
+        // Bereinige den Output des LLMs von "Geister-Präfixen"
         var detectedDomain = rawDomain.Replace("System:", "").Replace("User:", "").Replace("Assistant:", "")
-            .Replace("**", "") // Verhindert Formatierungs-Artefakte
+            .Replace("**", "")
             .Trim('\r', '\n', ' ', '"', '.');
 
-        // Fallback falls die Analyse leer oder fehlerhaft war
         if (string.IsNullOrWhiteSpace(detectedDomain) || detectedDomain.Length > 50)
         {
             detectedDomain = "General Software UI";
@@ -162,68 +243,58 @@ public class ResxTranslationOrchestrator
         // --- SCHRITT 2: ÜBERSETZUNGS-BATCHES ---
         var batches = builder.BuildBatchPrompts(request, detectedDomain);
         var translatedDictionary = new Dictionary<string, string>();
-
-        // KORREKTUR: [^\]]+ statt [^\]\s]+ erlaubt Leerzeichen innerhalb des Keys
-        var keyRegex = new Regex(@"\[\s*KEY\s*:\s*(?<key>[^\]]+)\s*\]\s*(?<translation>.*)", RegexOptions.Compiled);
+        var customSystemPrompt = llmClient.Settings.SystemPrompt;
 
         foreach (var batch in batches)
         {
-            var answer = await localLlmClient.AskAsync(batch.UserStructuredInput, batch.SystemPrompt);
+            var systemPrompt = string.IsNullOrWhiteSpace(customSystemPrompt)
+                ? batch.SystemPrompt
+                : $"{batch.SystemPrompt}\n\n### ADDITIONAL INSTRUCTIONS (from aitranssettings.json):\n{customSystemPrompt}";
 
-            // Zeilenweise verarbeiten
+            var answer = await llmClient.AskAsync(batch.UserStructuredInput, systemPrompt).ConfigureAwait(false);
+
             var lines = answer.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             foreach (var line in lines)
             {
-                var match = keyRegex.Match(line);
-                if (match.Success)
+                var match = KeyRegex.Match(line);
+                if (!match.Success)
                 {
-                    var key = match.Groups["key"].Value.Trim();
-                    var translation = match.Groups["translation"].Value.Trim();
-
-                    // Sicherheits-Check: Nur speichern, wenn der extrahierte Key auch im aktuellen Batch angefordert wurde
-                    if (batch.UserStructuredInput.Contains($"[KEY:{key}]"))
-                    {
-                        // Falls das Modell die Übersetzung komplett vergessen hat (leerer String), 
-                        // behalten wir lieber den Originaltext oder vermerken es
-                        translatedDictionary[key] = string.IsNullOrWhiteSpace(translation) ? "[Translation Missing]" : translation;
-                    }
+                    continue;
                 }
-                // Optional: Hier könntest du Protokollieren, wenn das Modell eine Zeile komplett zerstört hat
-                // logInfo?.Invoke($"[AI-Translator Warning] Could not parse line: {line}");
+
+                var key = match.Groups["key"].Value.Trim();
+                var translation = match.Groups["translation"].Value.Trim();
+
+                // Anti-Halluzination: nur Keys übernehmen, die im aktuellen Batch angefragt wurden.
+                // Leere Antworten werden verworfen (der Eintrag bleibt fehlend und wird erneut angefragt).
+                if (!string.IsNullOrWhiteSpace(translation) && batch.UserStructuredInput.Contains($"[KEY:{key}]"))
+                {
+                    translatedDictionary[key] = translation;
+                }
             }
         }
 
-        // --- SCHRITT 3: RESPONSE AN ORCHESTRATOR ZURÜCKGEBEN ---
         return new ApiTranslationResponse { IsSuccess = true, Translations = translatedDictionary };
     }
 
-    private string FindSourceTextForKey(string key, ResxFileInfo currentFile, List<ResxFileInfo> allFiles)
+    private static string FindSourceTextForKey(string key, ResxFileInfo sourceFile, List<ResxFileInfo> filesInGroup)
     {
-        try
+        var mainEntry = sourceFile.Entries.FirstOrDefault(e => e.Key == key);
+        if (mainEntry != null && !string.IsNullOrWhiteSpace(mainEntry.Value))
         {
-            var baseFileName = _analyzer.GetBaseResourceName(currentFile.FileName);
-            var mainFile = allFiles.FirstOrDefault(f => f.FileName.Equals($"{baseFileName}.resx", StringComparison.OrdinalIgnoreCase));
-
-            var mainEntry = mainFile?.Entries.FirstOrDefault(e => e.Key == key);
-            if (mainEntry != null && !string.IsNullOrWhiteSpace(mainEntry.Value))
-            {
-                return mainEntry.Value;
-            }
-
-            foreach (var file in allFiles)
-            {
-                var siblingEntry = file.Entries.FirstOrDefault(e => e.Key == key);
-                if (siblingEntry != null && !string.IsNullOrWhiteSpace(siblingEntry.Value))
-                {
-                    return siblingEntry.Value;
-                }
-            }
-        }
-        catch
-        {
-            // fallback
+            return mainEntry.Value;
         }
 
+        foreach (var file in filesInGroup)
+        {
+            var siblingEntry = file.Entries.FirstOrDefault(e => e.Key == key);
+            if (siblingEntry != null && !string.IsNullOrWhiteSpace(siblingEntry.Value))
+            {
+                return siblingEntry.Value;
+            }
+        }
+
+        // Fallback: Schlüssel selbst (bei "Satz-Schlüsseln" wie "full name" ist das der Text)
         return key;
     }
 }

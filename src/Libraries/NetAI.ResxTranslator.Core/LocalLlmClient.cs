@@ -1,62 +1,98 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Net.Http;
+﻿using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using Newtonsoft.Json;       // <--- Neu für JsonConvert
-using Newtonsoft.Json.Linq;  // <--- Neu für JObject
+using NetAI.ResxTranslator.Core.Config;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
-namespace NetAI.ResxTranslator.Core
+namespace NetAI.ResxTranslator.Core;
+
+/// <summary>
+///     Minimaler Client für OpenAI-kompatible Endpoints (<c>POST {baseUrl}v1/chat/completions</c>).
+///     Alle Verbindungsparameter kommen aus <see cref="LlmConnectionSettings" /> (aiConfiguration).
+/// </summary>
+public class LocalLlmClient
 {
-    public class LocalLlmClient
-    {
-        private readonly HttpClient _http;
+    private readonly HttpClient _http;
+    private readonly LlmConnectionSettings _settings;
+    private readonly Uri _endpoint;
+    private readonly string? _apiKey;
 
-        public LocalLlmClient()
+    /// <param name="settings">Verbindungseinstellungen; <c>null</c> = Defaults (http://localhost:8081/).</param>
+    /// <param name="httpClient">Optionaler, extern verwalteter HttpClient (BaseAddress/Timeout werden nicht verändert).</param>
+    public LocalLlmClient(LlmConnectionSettings? settings = null, HttpClient? httpClient = null)
+    {
+        _settings = settings ?? new LlmConnectionSettings();
+        _settings.Normalize();
+        _settings.Validate();
+
+        // Timeout wird pro Request über ein CancellationToken umgesetzt, damit auch ein
+        // von außen übergebener HttpClient die konfigurierten timeoutMinutes respektiert.
+        _http = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _endpoint = new Uri(new Uri(_settings.BaseUrl, UriKind.Absolute), "v1/chat/completions");
+        _apiKey = _settings.ResolveApiKey();
+    }
+
+    public LlmConnectionSettings Settings => _settings;
+
+    public async Task<string> AskAsync(string userMessage, string? systemMessage = null, CancellationToken ct = default)
+    {
+        var messages = new List<object>();
+        if (systemMessage is not null)
         {
-            _http = new HttpClient();
-            _http.BaseAddress = new Uri("http://localhost:8081/");
-            _http.Timeout = TimeSpan.FromMinutes(5);
+            messages.Add(new { role = "system", content = systemMessage });
         }
 
-        public async Task<string> AskAsync(string userMessage, string? systemMessage = null, CancellationToken ct = default)
+        messages.Add(new { role = "user", content = userMessage });
+
+        var jsonPayload = JsonConvert.SerializeObject(new
         {
-            try
-            {
-                var messages = new List<object>();
-                if (systemMessage is not null)
-                {
-                    messages.Add(new { role = "system", content = systemMessage });
-                }
-                messages.Add(new { role = "user", content = userMessage });
+            model = _settings.Model,
+            temperature = _settings.Temperature,
+            messages,
+            stream = false
+        });
 
-                // 1. Request-Body mit Newtonsoft serialisieren
-                var jsonPayload = JsonConvert.SerializeObject(new { messages, stream = false });
-                var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint)
+        {
+            Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+        };
 
-                // 2. POST-Request senden
-                var response = await _http.PostAsync("v1/chat/completions", content, ct);
-                response.EnsureSuccessStatusCode();
+        if (_apiKey is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        }
 
-                // 3. Response-Body als String lesen
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMinutes(_settings.TimeoutMinutes));
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"LLM request to '{_endpoint}' timed out after {_settings.TimeoutMinutes} minute(s) (aiConfiguration.timeoutMinutes).");
+        }
+
+        using (response)
+        {
 #if NET6_0_OR_GREATER
-            var responseString = await response.Content.ReadAsStringAsync(ct);
+            var responseString = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
 #else
-                var responseString = await response.Content.ReadAsStringAsync();
+            var responseString = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 #endif
-
-                // 4. Mit JObject (entspricht JsonElement) parsen und auslesen
-                var json = JObject.Parse(responseString);
-
-                var result = json["choices"]?[0]?["message"]?["content"]?.ToString() ?? "";
-                return result;
-            }
-            catch (Exception ex)
+            if (!response.IsSuccessStatusCode)
             {
-
-                throw;
+                var body = responseString.Length > 500 ? responseString.Substring(0, 500) + "…" : responseString;
+                throw new HttpRequestException(
+                    $"LLM endpoint '{_endpoint}' returned {(int)response.StatusCode} {response.ReasonPhrase}: {body}");
             }
+
+            var json = JObject.Parse(responseString);
+            return json["choices"]?[0]?["message"]?["content"]?.ToString() ?? string.Empty;
         }
     }
 }

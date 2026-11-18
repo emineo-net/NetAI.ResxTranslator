@@ -92,7 +92,7 @@ public class ResxTranslatorTask : Task
         var collectedIssues = new List<string>();
         var orchestrator = new ResxTranslationOrchestrator();
 
-        var result = orchestrator.ProcessProject(ProjectDir, translatorConfig, message =>
+        var result = orchestrator.ProcessProject(ProjectDir, translatorConfig, connection: config.AiConfiguration, logInfo: message =>
         {
             if (string.IsNullOrWhiteSpace(message))
             {

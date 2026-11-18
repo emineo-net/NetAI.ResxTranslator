@@ -24,7 +24,7 @@
   - [1. MSBuild Task (NuGet)](#1-msbuild-task-nuget)
   - [2. Command-Line Tool (`netai-resx`)](#2-command-line-tool-netai-resx)
   - [3. Programmatic API](#3-programmatic-api)
-- [Configuration — `aitranssettings.json`](#configuration--aisettingsjson)
+- [Configuration — `aitranssettings.json`](#configuration--aitranssettingsjson)
   - [Getting Started with Ollama + Qwen 2.5 14B](#getting-started-with-ollama--qwen-25-14b)
   - [AI Connection Variants](#ai-connection-variants)
   - [Rules & Pitfalls](#rules--pitfalls)
@@ -104,7 +104,7 @@ If you prefer to run a model server yourself (Ollama, LM Studio, llama.cpp), tha
 - **Local *and* cloud LLMs** — Works with any OpenAI-compatible endpoint: LLMRunner, llama.cpp, Ollama, LM Studio, OpenAI, Azure OpenAI, or your own corporate proxy.
 - **Placeholder-safe** — `{0}`, `{name}`, `%s`, `\n`, `\t` are preserved verbatim. The model is instructed to treat them as immutable, and the response parser validates the output.
 - **Automatic file creation** — Declare `supportedLanguages` and missing satellite `.resx` files are generated from the neutral resource on the fly.
-- **Idempotent & incremental** — Only entries with empty values are translated. Re-running is cheap.
+- **Idempotent & incremental** — Only empty or absent entries are filled; existing values are never overwritten, and a file is only rewritten when something was added (formatting, line endings and comments are preserved). Keys the model did not answer stay empty and are retried on the next run. Re-running is cheap.
 - **One config file** — All behavior is driven by `aitranssettings.json` with full JSON Schema validation in VS, Rider, and VS Code.
 - **Two entry points, one engine** — NuGet build task and `netai-resx` CLI share the same `Core`.
 - **Safe by default** — Skips design-time builds, respects multi-targeting, can be disabled per build.
@@ -123,10 +123,10 @@ The same pipeline runs whether you trigger it from MSBuild or the CLI:
    `TranslatorLanguageResolver` validates `defaultLanguage` and `supportedLanguages` against `CultureInfo`. Invalid codes are reported and ignored — no silent misbehavior.
 
 3. **Satellite Generation**
-   For each resource base name, missing `<name>.<culture>.resx` files are created from the most complete sibling, with all values emptied.
+   For each resource base name, missing `<name>.<culture>.resx` files are created with the header of the neutral file and no entries. Keys are added only once a translation exists, so untranslated keys fall back to the neutral resource at runtime.
 
 4. **Gap Detection**
-   Entries without a translation (`HasTranslation == false`) are collected. Everything else is skipped.
+   Collected are entries with an empty value, plus keys that exist in the neutral file but are absent from the culture file. Non-string resources (`type`/`mimetype`, e.g. images) are ignored. Existing translations are never sent and never overwritten.
 
 5. **Source Text Lookup**
    For each missing key, source text is taken from the neutral file (or any sibling that has a value) — that's what gets sent to the LLM.
@@ -208,7 +208,7 @@ var orchestrator = new ResxTranslationOrchestrator();
 
 ResxTranslationResult result = await orchestrator.ProcessProject(
     projectDir: @"C:\MyProject",
-    settings: config.Translator!,
+    config: config,   // translator + aiConfiguration
     logInfo: msg => Console.WriteLine(msg));
 
 if (!result.Success)
@@ -223,13 +223,13 @@ if (!result.Success)
 
 ## Configuration — `aitranssettings.json`
 
-Whether you use the task or the CLI, everything is driven by a single `aitranssettings.json` at the project root. It's validated by `aisettings-schema.json` (JSON Schema, Draft 07), so VS Code, Rider, and Visual Studio give you autocomplete and inline validation.
+Whether you use the task or the CLI, everything is driven by a single `aitranssettings.json` at the project root. It's validated by `aitranssettings-schema.json` (JSON Schema, Draft 07), so VS Code, Rider, and Visual Studio give you autocomplete and inline validation.
 
 ### Minimal example
 
 ```json
 {
-  "$schema": "aisettings-schema.json",
+  "$schema": "aitranssettings-schema.json",
   "version": "1.1",
   "translator": {
     "mode": "all",
@@ -267,7 +267,7 @@ Ollama listens on `http://localhost:11434/` and exposes an OpenAI-compatible end
 
 ```json
 {
-  "$schema": "aisettings-schema.json",
+  "$schema": "aitranssettings-schema.json",
   "version": "1.1",
   "translator": {
     "mode": "all",
@@ -484,7 +484,7 @@ NetAI.ResxTranslator.Tasks/
   ResxTranslatorTask.cs    MSBuild task entry point
   build/NetAI.ResxTranslator.Tasks.targets
   aitranssettings.json          Default config shipped with the package
-  aisettings-schema.json   JSON Schema shipped with the package
+  aitranssettings-schema.json   JSON Schema shipped with the package
 
 NetAI.ResxTranslator.Cli/
   Program.cs               Command registration

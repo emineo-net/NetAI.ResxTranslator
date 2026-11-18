@@ -52,7 +52,7 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
         {
             if (settings.Json)
             {
-                result = await orchestrator.ProcessProject(projectDir, translator, log).ConfigureAwait(false);
+                result = await orchestrator.ProcessProject(projectDir, translator, log, config.AiConfiguration).ConfigureAwait(false);
             }
             else
             {
@@ -61,7 +61,7 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
                     .SpinnerStyle(Style.Parse("blue"))
                     .StartAsync(
                         $"Translating [yellow]{Path.GetFileName(projectDir)}[/]…",
-                        _ => orchestrator.ProcessProject(projectDir, translator, log))
+                        _ => orchestrator.ProcessProject(projectDir, translator, log, config.AiConfiguration))
                     .ConfigureAwait(false);
             }
         }

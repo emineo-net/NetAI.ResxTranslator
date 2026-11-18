@@ -285,7 +285,7 @@ done
 
 ## Configuration
 
-The CLI reads the same `aitranssettings.json` as the build task — there is only one config format. See the [solution README](../../../README.md#configuration--aisettingsjson) for:
+The CLI reads the same `aitranssettings.json` as the build task — there is only one config format. See the [solution README](../../../README.md#configuration--aitranssettingsjson) for:
 
 - The full configuration reference.
 - All AI connection variants (local, OpenAI, Azure, custom proxy).

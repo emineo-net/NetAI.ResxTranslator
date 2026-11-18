@@ -1,4 +1,5 @@
-﻿using System.Xml;
+﻿using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using NetAI.ResxTranslator.Core.Models;
 
@@ -164,6 +165,12 @@ public class ProjectResxAnalyzer
                         continue;
                     }
 
+                    // Nicht-String-Ressourcen (Bilder, Dateiverweise, serialisierte Objekte) sind nicht übersetzbar
+                    if (element.Attribute("type") != null || element.Attribute("mimetype") != null)
+                    {
+                        continue;
+                    }
+
                     var valueElement = element.Element("value")?.Value ?? string.Empty;
                     var commentElement = element.Element("comment")?.Value ?? string.Empty;
 
@@ -191,54 +198,108 @@ public class ProjectResxAnalyzer
         return result;
     }
 
-    public void SaveTranslations(string filePath, List<ResxEntry> translatedEntries, Action<string>? logInfo = null)
+    /// <summary>
+    ///     Trägt Übersetzungen ein – ausschließlich in leere oder fehlende Einträge. Vorhandene, nicht leere Werte
+    ///     werden nie überschrieben. Formatierung, Zeilenenden, BOM und Kommentare der Datei bleiben erhalten;
+    ///     geschrieben wird nur, wenn sich tatsächlich etwas geändert hat.
+    /// </summary>
+    /// <returns>Anzahl der tatsächlich eingetragenen Werte.</returns>
+    public int SaveTranslations(string filePath, List<ResxEntry> translatedEntries, Action<string>? logInfo = null)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
                 logInfo?.Invoke($"[AI-Translator Error] File to save not found: '{filePath}'");
-                return;
+                return 0;
             }
 
             if (translatedEntries == null || translatedEntries.Count == 0)
             {
-                return;
+                return 0;
             }
 
-            var doc = XDocument.Load(filePath);
+            var originalBytes = File.ReadAllBytes(filePath);
+            var hasBom = originalBytes.Length >= 3 && originalBytes[0] == 0xEF && originalBytes[1] == 0xBB && originalBytes[2] == 0xBF;
+            var originalText = new UTF8Encoding(false).GetString(originalBytes, hasBom ? 3 : 0, originalBytes.Length - (hasBom ? 3 : 0));
+            var newLine = originalText.Contains("\r\n") ? "\r\n" : "\n";
+            var trailing = originalText.EndsWith(newLine, StringComparison.Ordinal) ? newLine : string.Empty;
+
+            var doc = XDocument.Parse(originalText, LoadOptions.PreserveWhitespace);
             var root = doc.Root;
             if (root == null)
             {
                 logInfo?.Invoke($"[AI-Translator Error] File '{Path.GetFileName(filePath)}' has no XML root element.");
-                return;
+                return 0;
             }
 
+            var written = 0;
             foreach (var translation in translatedEntries)
             {
-                var dataElement = root.Descendants("data").FirstOrDefault(e => e.Attribute("name")?.Value == translation.Key);
+                if (string.IsNullOrWhiteSpace(translation.Value))
+                {
+                    continue;
+                }
+
+                var dataElement = root.Elements("data").FirstOrDefault(e => e.Attribute("name")?.Value == translation.Key);
 
                 if (dataElement != null)
                 {
                     var valueElement = dataElement.Element("value");
-                    if (valueElement != null)
-                    {
-                        valueElement.Value = translation.Value;
-                    }
-                    else
+                    if (valueElement == null)
                     {
                         dataElement.Add(new XElement("value", translation.Value));
+                        written++;
                     }
+                    else if (string.IsNullOrWhiteSpace(valueElement.Value))
+                    {
+                        valueElement.Value = translation.Value;
+                        written++;
+                    }
+                    // sonst: vorhandene Übersetzung – niemals überschreiben
                 }
                 else
                 {
-                    var newDataElement = new XElement("data", new XAttribute("name", translation.Key),
-                        new XAttribute(XNamespace.Xml + "space", "preserve"), new XElement("value", translation.Value));
-                    root.Add(newDataElement);
+                    AppendDataElement(root, translation.Key, translation.Value);
+                    written++;
                 }
             }
 
-            doc.Save(filePath);
+            if (written == 0)
+            {
+                return 0;
+            }
+
+            var writerSettings = new XmlWriterSettings
+            {
+                Encoding = new UTF8Encoding(hasBom),
+                OmitXmlDeclaration = doc.Declaration == null,
+                Indent = false,
+                NewLineChars = newLine,
+                NewLineHandling = newLine == "\r\n" ? NewLineHandling.Replace : NewLineHandling.None
+            };
+
+            using (var stream = new MemoryStream())
+            {
+                using (var writer = XmlWriter.Create(stream, writerSettings))
+                {
+                    doc.Save(writer);
+                }
+
+                // Abschließenden Zeilenumbruch nur ergänzen, wenn der Writer ihn nicht schon erhalten hat
+                var output = stream.ToArray();
+                var trailingBytes = Encoding.UTF8.GetBytes(trailing);
+                var endsWithTrailing = output.Length >= trailingBytes.Length &&
+                                       output.Skip(output.Length - trailingBytes.Length).SequenceEqual(trailingBytes);
+                if (!endsWithTrailing)
+                {
+                    output = output.Concat(trailingBytes).ToArray();
+                }
+
+                File.WriteAllBytes(filePath, output);
+            }
+
+            return written;
         }
         catch (XmlException ex)
         {
@@ -247,6 +308,56 @@ public class ProjectResxAnalyzer
         catch (Exception ex)
         {
             logInfo?.Invoke($"[AI-Translator Error] Error writing to '{Path.GetFileName(filePath)}': {ex.Message}");
+        }
+
+        return 0;
+    }
+
+    /// <summary>Hängt ein neues &lt;data&gt;-Element hinter das letzte vorhandene und übernimmt dessen Einrückung.</summary>
+    private static void AppendDataElement(XElement root, string key, string value)
+    {
+        var lastData = root.Elements("data").LastOrDefault();
+        var closingWhitespace = root.LastNode as XText;
+        if (closingWhitespace != null && !string.IsNullOrWhiteSpace(closingWhitespace.Value))
+        {
+            closingWhitespace = null;
+        }
+
+        // Einrückung vom letzten <data> übernehmen, sonst vom letzten Kind-Element (z. B. <resheader>)
+        var referenceElement = lastData ?? root.Elements().LastOrDefault();
+        var precedingWhitespace = (referenceElement?.PreviousNode as XText)?.Value ?? string.Empty;
+        var lastNewLine = precedingWhitespace.LastIndexOf('\n');
+        var indent = lastNewLine >= 0 ? precedingWhitespace.Substring(lastNewLine + 1) : string.Empty;
+        var formatted = lastNewLine >= 0;
+
+        var newElement = formatted
+            ? new XElement("data", new XAttribute("name", key), new XAttribute(XNamespace.Xml + "space", "preserve"),
+                new XText("\n" + indent + "  "), new XElement("value", value), new XText("\n" + indent))
+            : new XElement("data", new XAttribute("name", key), new XAttribute(XNamespace.Xml + "space", "preserve"),
+                new XElement("value", value));
+
+        if (lastData != null)
+        {
+            if (formatted)
+            {
+                lastData.AddAfterSelf(new XText("\n" + indent), newElement);
+            }
+            else
+            {
+                lastData.AddAfterSelf(newElement);
+            }
+
+            return;
+        }
+
+        // Datei ohne <data>-Einträge: vor dem abschließenden Whitespace des Root-Elements einfügen
+        if (closingWhitespace != null)
+        {
+            closingWhitespace.AddBeforeSelf(new XText("\n" + indent), newElement);
+        }
+        else
+        {
+            root.Add(newElement);
         }
     }
 
@@ -361,26 +472,14 @@ public class ProjectResxAnalyzer
                             continue;
                         }
 
-                        root.Descendants("data").Remove();
-
-                        if (sourceFile.Entries != null)
-                        {
-                            foreach (var entry in sourceFile.Entries)
-                            {
-                                root.Add(new XElement("data", new XAttribute("name", entry.Key),
-                                    new XAttribute(XNamespace.Xml + "space", "preserve"), new XElement("value", string.Empty)));
-                            }
-                        }
+                        // Neue Sprachdatei nur mit Header/Schema anlegen, ohne leere <data>-Einträge:
+                        // Die Schlüssel werden erst eingetragen, wenn eine Übersetzung vorliegt. Nicht übersetzte
+                        // Schlüssel fallen zur Laufzeit so auf die neutrale Ressource zurück statt auf "".
+                        root.Elements("data").Remove();
 
                         newDocument.Save(newFilePath);
 
-                        var nFile = new ResxFileInfo(newFilePath)
-                        {
-                            Entries = sourceFile.Entries?.Select(e => new ResxEntry
-                            {
-                                Key = e.Key, Value = string.Empty, HasTranslation = false
-                            }).ToList() ?? new List<ResxEntry>()
-                        };
+                        var nFile = new ResxFileInfo(newFilePath) { Entries = new List<ResxEntry>() };
 
                         newFiles.Add(nFile);
                     }

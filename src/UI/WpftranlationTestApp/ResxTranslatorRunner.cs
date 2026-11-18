@@ -82,7 +82,7 @@ public class ResxTranslatorRunner
         }
 
         var translator = config.Translator ?? new TranslatorConfig();
-        var result = await orchestrator.ProcessProject(ProjectDir, translator); //, logInfo, supportedLanguagesOverride);
+        var result = await orchestrator.ProcessProject(ProjectDir, translator, connection: config.AiConfiguration); //, logInfo, supportedLanguagesOverride);
 
         if (!result.Success)
         {
