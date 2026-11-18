@@ -1,3 +1,4 @@
+using NetAI.ResxTranslator.Core.Config;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -9,47 +10,41 @@ public sealed class InitCommandSettings : CommandSettings
     public string? Directory { get; init; }
 }
 
+/// <summary>
+///     Legt aitranssettings.json und das referenzierte Schema an. Die Inhalte sind die Dateien aus dem
+///     Tasks-Projekt (als EmbeddedResource eingebunden), damit CLI und NuGet-Paket nicht auseinanderlaufen.
+///     Vorhandene Dateien werden nie überschrieben.
+/// </summary>
 public sealed class InitCommand : Command<InitCommandSettings>
 {
+    private const string SchemaFileName = "aitranssettings-schema.json";
+
     public override int Execute(CommandContext context, InitCommandSettings settings)
     {
         var dir = Path.GetFullPath(settings.Directory ?? Directory.GetCurrentDirectory());
-        var target = Path.Combine(dir, "aitranssettings.json");
-
-        if (File.Exists(target))
-        {
-            AnsiConsole.MarkupLine($"[yellow]aitranssettings.json already exists:[/] {target}");
-            return 0;
-        }
-
         Directory.CreateDirectory(dir);
 
-        var defaultJson = """
-        {
-          "$schema": "aitranssettings-schema.json",
-          "version": "1.1",
-          "translator": {
-            "mode": "all",
-            "apiKey": "",
-            "context": "",
-            "glossaryPath": "",
-            "defaultLanguage": "en",
-            "supportedLanguages": []
-          },
-          "aiConfiguration": {
-            "baseUrl": "http://localhost:8081/",
-            "model": "gpt-4o",
-            "temperature": 0.2,
-            "timeoutMinutes": 5,
-            "systemPrompt": "",
-            "apiKey": "",
-            "apiKeyEnvVar": ""
-          }
-        }
-        """;
+        WriteTemplate(dir, AiSettingsLoader.FileName);
+        WriteTemplate(dir, SchemaFileName);
+        return ExitCodes.Success;
+    }
 
-        File.WriteAllText(target, defaultJson);
-        AnsiConsole.MarkupLine($"[green]✓[/] Created {target}");
-        return 0;
+    private static void WriteTemplate(string dir, string fileName)
+    {
+        var target = Path.Combine(dir, fileName);
+        if (File.Exists(target))
+        {
+            AnsiConsole.MarkupLine($"[yellow]{fileName} already exists:[/] {Markup.Escape(target)}");
+            return;
+        }
+
+        using (var source = typeof(InitCommand).Assembly.GetManifestResourceStream(fileName)
+                            ?? throw new InvalidOperationException($"Embedded template '{fileName}' is missing."))
+        using (var output = File.Create(target))
+        {
+            source.CopyTo(output);
+        }
+
+        AnsiConsole.MarkupLine($"[green]✓[/] Created {Markup.Escape(target)}");
     }
 }

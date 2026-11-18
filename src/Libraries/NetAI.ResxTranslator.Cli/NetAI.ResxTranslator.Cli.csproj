@@ -14,7 +14,12 @@
 
   <ItemGroup>
     <PackageReference Include="Spectre.Console.Cli" />
-    <PackageReference Include="Newtonsoft.Json" />
+  </ItemGroup>
+
+  <!-- Vorlagen für 'init': dieselben Dateien, die das NuGet-Paket ausliefert -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\NetAI.ResxTranslator.Tasks\aitranssettings.json" LogicalName="aitranssettings.json" />
+    <EmbeddedResource Include="..\NetAI.ResxTranslator.Tasks\aitranssettings-schema.json" LogicalName="aitranssettings-schema.json" />
   </ItemGroup>
 
   <ItemGroup>

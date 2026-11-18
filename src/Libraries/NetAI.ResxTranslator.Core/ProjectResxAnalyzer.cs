@@ -7,123 +7,42 @@ namespace NetAI.ResxTranslator.Core;
 
 public class ProjectResxAnalyzer
 {
-    public List<string> FindResxFiles(string projectDir)
+    /// <summary>Sprachkennung von .resx-Dateien ohne Kultur-Suffix (z. B. <c>Resources.resx</c>).</summary>
+    public const string NeutralLanguage = "neutral";
+
+    private static readonly string[] ExcludedDirectories = { "bin", "obj", ".git" };
+    private static readonly char[] DirectorySeparators = { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar };
+
+    public List<string> FindResxFiles(string projectDir, Action<string>? logInfo = null)
     {
+        if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
+        {
+            return new List<string>();
+        }
+
         try
         {
-            if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
-            {
-                return new List<string>();
-            }
+            var root = Path.GetFullPath(projectDir).TrimEnd(DirectorySeparators);
 
-            return Directory.GetFiles(projectDir, "*.resx", SearchOption.AllDirectories).Where(file =>
-                !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") &&
-                !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
-                !file.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}")).ToList();
+            // Ausschlüsse nur relativ zum Projektverzeichnis prüfen – liegt das Projekt selbst unter einem
+            // Ordner "bin"/"obj", darf das nicht alle Dateien ausschließen.
+            return Directory.EnumerateFiles(root, "*.resx", SearchOption.AllDirectories)
+                .Where(file => !IsInExcludedDirectory(file.Substring(root.Length)))
+                .ToList();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            logInfo.Error($"Could not search '{projectDir}' for .resx files: {ex.Message}");
             return new List<string>();
         }
     }
 
-    //public string DetermineDefaultLanguage(string projectDir)
-    //{
-    //    const string globalFallback = "en";
-    //    try
-    //    {
-    //        if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
-    //        {
-    //            return globalFallback;
-    //        }
-
-    //        var csprojFile = Directory.GetFiles(projectDir, "*.csproj").FirstOrDefault();
-    //        if (csprojFile != null && File.Exists(csprojFile))
-    //        {
-    //            var doc = XDocument.Load(csprojFile);
-    //            var neutralLanguageElement = doc.Descendants("NeutralLanguage").FirstOrDefault();
-
-    //            if (neutralLanguageElement != null && !string.IsNullOrWhiteSpace(neutralLanguageElement.Value))
-    //            {
-    //                string val = neutralLanguageElement.Value.Trim();
-    //                if (IsValidCultureCode(val))
-    //                {
-    //                    return val;
-    //                }
-    //            }
-    //        }
-    //    }
-    //    catch { /* fallback */ }
-
-    //    return globalFallback;
-    //}
-
-    //public List<string> DetermineSupportedLanguages(string projectDir, Action<string>? logInfo = null)
-    //{
-    //    var result = new List<string>();
-    //    try
-    //    {
-    //        if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
-    //        {
-    //            logInfo?.Invoke($"[AI-Translator Error] Project directory '{projectDir}' does not exist.");
-    //            return result;
-    //        }
-
-    //        var csprojFile = Directory.GetFiles(projectDir, "*.csproj").FirstOrDefault();
-    //        if (csprojFile == null || !File.Exists(csprojFile))
-    //        {
-    //            logInfo?.Invoke($"[AI-Translator] No .csproj file found in '{projectDir}' - <SupportedLanguage> could not be read.");
-    //            return result;
-    //        }
-
-    //        var doc = XDocument.Load(csprojFile);
-
-    //        var element = doc.Descendants("SupportedLanguage").FirstOrDefault()
-    //                      ?? doc.Descendants("SupportedLanguages").FirstOrDefault();
-
-    //        if (element == null || string.IsNullOrWhiteSpace(element.Value))
-    //        {
-    //            logInfo?.Invoke($"[AI-Translator] No <SupportedLanguage> tag found in '{Path.GetFileName(csprojFile)}' or it is empty.");
-    //            logInfo?.Invoke($"[AI-Translator Warning] No <SupportedLanguage> tag found in '{Path.GetFileName(csprojFile)}' or it is empty.");
-    //            return result;
-    //        }
-
-    //        var rawLanguages = element.Value.Split(',');
-    //        foreach (var lang in rawLanguages)
-    //        {
-    //            string trimmed = lang.Trim();
-    //            if (trimmed.Length > 0)
-    //            {
-    //                if (IsValidCultureCode(trimmed))
-    //                {
-    //                    if (!result.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
-    //                    {
-    //                        result.Add(trimmed);
-    //                    }
-    //                }
-    //                else
-    //                {
-    //                    logInfo?.Invoke($"[AI-Translator Warning] Invalid language code '{trimmed}' in <SupportedLanguage> tag ignored.");
-    //                }
-    //            }
-    //        }
-    //    }
-    //    catch (XmlException ex)
-    //    {
-    //        logInfo?.Invoke($"[AI-Translator Error] The .csproj file is not valid XML: {ex.Message}");
-    //    }
-    //    // NEU: Lässt unsere spezifische Exception unverändert nach oben durchschlagen
-    //    catch (InvalidDataException)
-    //    {
-    //        throw;
-    //    }
-    //    catch (Exception ex)
-    //    {
-    //        logInfo?.Invoke($"[AI-Translator Error] Error reading <SupportedLanguage>: {ex.Message}");
-    //    }
-
-    //    return result;
-    //}
+    private static bool IsInExcludedDirectory(string relativePath)
+    {
+        var relativeDir = Path.GetDirectoryName(relativePath) ?? string.Empty;
+        return relativeDir.Split(DirectorySeparators, StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => ExcludedDirectories.Contains(segment, StringComparer.OrdinalIgnoreCase));
+    }
 
     public List<ResxFileInfo> ReadResxFiles(List<string> resxFilePaths, Action<string>? logInfo = null)
     {
@@ -133,53 +52,29 @@ public class ProjectResxAnalyzer
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
-                logInfo?.Invoke($"[AI-Translator Warning] File skipped, path does not exist: '{path}'");
-                continue;
-            }
-
-            ResxFileInfo resxFile;
-            try
-            {
-                resxFile = new ResxFileInfo(path);
-                if (resxFile.Entries == null)
-                {
-                    resxFile.Entries = new List<ResxEntry>();
-                }
-            }
-            catch (Exception ex)
-            {
-                logInfo?.Invoke($"[AI-Translator Error] Failed to instantiate ResxFileInfo for '{path}': {ex.Message}");
+                logInfo.Warning($"File skipped, path does not exist: '{path}'");
                 continue;
             }
 
             try
             {
-                var doc = XDocument.Load(path);
-                var dataElements = doc.Descendants("data");
+                var resxFile = new ResxFileInfo(path);
 
-                foreach (var element in dataElements)
+                foreach (var element in XDocument.Load(path).Descendants("data"))
                 {
-                    var nameAttribute = element.Attribute("name")?.Value;
-                    if (string.IsNullOrEmpty(nameAttribute))
-                    {
-                        continue;
-                    }
+                    var name = element.Attribute("name")?.Value;
 
                     // Nicht-String-Ressourcen (Bilder, Dateiverweise, serialisierte Objekte) sind nicht übersetzbar
-                    if (element.Attribute("type") != null || element.Attribute("mimetype") != null)
+                    if (string.IsNullOrEmpty(name) || element.Attribute("type") != null || element.Attribute("mimetype") != null)
                     {
                         continue;
                     }
-
-                    var valueElement = element.Element("value")?.Value ?? string.Empty;
-                    var commentElement = element.Element("comment")?.Value ?? string.Empty;
 
                     resxFile.Entries.Add(new ResxEntry
                     {
-                        Key = nameAttribute,
-                        Value = valueElement,
-                        Comment = commentElement,
-                        HasTranslation = !string.IsNullOrWhiteSpace(valueElement)
+                        Key = name!,
+                        Value = element.Element("value")?.Value ?? string.Empty,
+                        Comment = element.Element("comment")?.Value ?? string.Empty
                     });
                 }
 
@@ -187,11 +82,11 @@ public class ProjectResxAnalyzer
             }
             catch (XmlException ex)
             {
-                logInfo?.Invoke($"[AI-Translator Error] The file '{Path.GetFileName(path)}' is corrupted (invalid XML): {ex.Message}");
+                logInfo.Error($"The file '{Path.GetFileName(path)}' is corrupted (invalid XML): {ex.Message}");
             }
             catch (Exception ex)
             {
-                logInfo?.Invoke($"[AI-Translator Error] Unexpected error while reading '{Path.GetFileName(path)}': {ex.Message}");
+                logInfo.Error($"Unexpected error while reading '{Path.GetFileName(path)}': {ex.Message}");
             }
         }
 
@@ -210,7 +105,7 @@ public class ProjectResxAnalyzer
         {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
-                logInfo?.Invoke($"[AI-Translator Error] File to save not found: '{filePath}'");
+                logInfo.Error($"File to save not found: '{filePath}'");
                 return 0;
             }
 
@@ -221,48 +116,52 @@ public class ProjectResxAnalyzer
 
             var originalBytes = File.ReadAllBytes(filePath);
             var hasBom = originalBytes.Length >= 3 && originalBytes[0] == 0xEF && originalBytes[1] == 0xBB && originalBytes[2] == 0xBF;
-            var originalText = new UTF8Encoding(false).GetString(originalBytes, hasBom ? 3 : 0, originalBytes.Length - (hasBom ? 3 : 0));
+            var bomLength = hasBom ? 3 : 0;
+            var originalText = new UTF8Encoding(false).GetString(originalBytes, bomLength, originalBytes.Length - bomLength);
             var newLine = originalText.Contains("\r\n") ? "\r\n" : "\n";
-            var trailing = originalText.EndsWith(newLine, StringComparison.Ordinal) ? newLine : string.Empty;
+            var keepTrailingNewLine = originalText.EndsWith(newLine, StringComparison.Ordinal);
 
             var doc = XDocument.Parse(originalText, LoadOptions.PreserveWhitespace);
             var root = doc.Root;
             if (root == null)
             {
-                logInfo?.Invoke($"[AI-Translator Error] File '{Path.GetFileName(filePath)}' has no XML root element.");
+                logInfo.Error($"File '{Path.GetFileName(filePath)}' has no XML root element.");
                 return 0;
             }
 
-            var written = 0;
-            foreach (var translation in translatedEntries)
+            // Einmal indizieren statt pro Übersetzung alle <data> zu durchsuchen; bei Duplikaten gilt das erste.
+            var dataByName = new Dictionary<string, XElement>(StringComparer.Ordinal);
+            foreach (var element in root.Elements("data"))
             {
-                if (string.IsNullOrWhiteSpace(translation.Value))
+                var name = element.Attribute("name")?.Value;
+                if (name != null && !dataByName.ContainsKey(name))
                 {
+                    dataByName[name] = element;
+                }
+            }
+
+            var written = 0;
+            foreach (var translation in translatedEntries.Where(t => t.HasTranslation))
+            {
+                if (!dataByName.TryGetValue(translation.Key, out var dataElement))
+                {
+                    dataByName[translation.Key] = AppendDataElement(root, translation.Key, translation.Value);
+                    written++;
                     continue;
                 }
 
-                var dataElement = root.Elements("data").FirstOrDefault(e => e.Attribute("name")?.Value == translation.Key);
-
-                if (dataElement != null)
+                var valueElement = dataElement.Element("value");
+                if (valueElement == null)
                 {
-                    var valueElement = dataElement.Element("value");
-                    if (valueElement == null)
-                    {
-                        dataElement.Add(new XElement("value", translation.Value));
-                        written++;
-                    }
-                    else if (string.IsNullOrWhiteSpace(valueElement.Value))
-                    {
-                        valueElement.Value = translation.Value;
-                        written++;
-                    }
-                    // sonst: vorhandene Übersetzung – niemals überschreiben
-                }
-                else
-                {
-                    AppendDataElement(root, translation.Key, translation.Value);
+                    dataElement.Add(new XElement("value", translation.Value));
                     written++;
                 }
+                else if (string.IsNullOrWhiteSpace(valueElement.Value))
+                {
+                    valueElement.Value = translation.Value;
+                    written++;
+                }
+                // sonst: vorhandene Übersetzung – niemals überschreiben
             }
 
             if (written == 0)
@@ -279,42 +178,56 @@ public class ProjectResxAnalyzer
                 NewLineHandling = newLine == "\r\n" ? NewLineHandling.Replace : NewLineHandling.None
             };
 
-            using (var stream = new MemoryStream())
+            using var stream = new MemoryStream();
+            using (var writer = XmlWriter.Create(stream, writerSettings))
             {
-                using (var writer = XmlWriter.Create(stream, writerSettings))
-                {
-                    doc.Save(writer);
-                }
-
-                // Abschließenden Zeilenumbruch nur ergänzen, wenn der Writer ihn nicht schon erhalten hat
-                var output = stream.ToArray();
-                var trailingBytes = Encoding.UTF8.GetBytes(trailing);
-                var endsWithTrailing = output.Length >= trailingBytes.Length &&
-                                       output.Skip(output.Length - trailingBytes.Length).SequenceEqual(trailingBytes);
-                if (!endsWithTrailing)
-                {
-                    output = output.Concat(trailingBytes).ToArray();
-                }
-
-                File.WriteAllBytes(filePath, output);
+                doc.Save(writer);
             }
 
+            // Abschließenden Zeilenumbruch nur ergänzen, wenn der Writer ihn nicht schon erhalten hat
+            if (keepTrailingNewLine && !EndsWith(stream, newLine))
+            {
+                var newLineBytes = Encoding.ASCII.GetBytes(newLine);
+                stream.Write(newLineBytes, 0, newLineBytes.Length);
+            }
+
+            File.WriteAllBytes(filePath, stream.ToArray());
             return written;
         }
         catch (XmlException ex)
         {
-            logInfo?.Invoke($"[AI-Translator Error] Saving failed, XML of '{Path.GetFileName(filePath)}' is corrupt: {ex.Message}");
+            logInfo.Error($"Saving failed, XML of '{Path.GetFileName(filePath)}' is corrupt: {ex.Message}");
         }
         catch (Exception ex)
         {
-            logInfo?.Invoke($"[AI-Translator Error] Error writing to '{Path.GetFileName(filePath)}': {ex.Message}");
+            logInfo.Error($"Error writing to '{Path.GetFileName(filePath)}': {ex.Message}");
         }
 
         return 0;
     }
 
+    private static bool EndsWith(MemoryStream stream, string asciiSuffix)
+    {
+        var buffer = stream.GetBuffer();
+        var length = (int)stream.Length;
+        if (length < asciiSuffix.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < asciiSuffix.Length; i++)
+        {
+            if (buffer[length - asciiSuffix.Length + i] != asciiSuffix[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Hängt ein neues &lt;data&gt;-Element hinter das letzte vorhandene und übernimmt dessen Einrückung.</summary>
-    private static void AppendDataElement(XElement root, string key, string value)
+    private static XElement AppendDataElement(XElement root, string key, string value)
     {
         var lastData = root.Elements("data").LastOrDefault();
         var closingWhitespace = root.LastNode as XText;
@@ -346,12 +259,9 @@ public class ProjectResxAnalyzer
             {
                 lastData.AddAfterSelf(newElement);
             }
-
-            return;
         }
-
         // Datei ohne <data>-Einträge: vor dem abschließenden Whitespace des Root-Elements einfügen
-        if (closingWhitespace != null)
+        else if (closingWhitespace != null)
         {
             closingWhitespace.AddBeforeSelf(new XText("\n" + indent), newElement);
         }
@@ -359,60 +269,50 @@ public class ProjectResxAnalyzer
         {
             root.Add(newElement);
         }
+
+        return newElement;
     }
 
     public string GetBaseResourceName(string fileName)
     {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(fileName))
-            {
-                return string.Empty;
-            }
-
-            var withoutExtension = Path.GetFileNameWithoutExtension(fileName);
-            var parts = withoutExtension.Split('.');
-
-            if (parts.Length > 1 && IsValidCultureCode(parts[^1]))
-            {
-                return string.Join(".", parts.Take(parts.Length - 1));
-            }
-
-            return withoutExtension;
-        }
-        catch
-        {
-            return fileName?.Split('.')[0] ?? string.Empty;
-        }
+        return string.IsNullOrWhiteSpace(fileName) ? string.Empty : SplitFileName(fileName).BaseName;
     }
 
+    /// <returns>Kultur aus dem Dateinamen oder <see cref="NeutralLanguage" />.</returns>
     public string GetLanguageFromFileName(string filePath)
     {
-        try
+        return string.IsNullOrWhiteSpace(filePath) ? NeutralLanguage : SplitFileName(filePath).Culture ?? NeutralLanguage;
+    }
+
+    /// <returns>Kultur aus dem Dateinamen; neutrale Dateien gelten als <paramref name="defaultLanguage" />.</returns>
+    public string GetEffectiveLanguage(string filePath, string defaultLanguage)
+    {
+        return SplitFileName(filePath).Culture ?? defaultLanguage;
+    }
+
+    /// <summary>
+    ///     Schlüssel für eine Ressourcen-Gruppe: gleiche Basis-Ressource im selben Ordner
+    ///     (<c>Resources.resx</c>, <c>Resources.de.resx</c>, …). Zu vergleichen mit <see cref="StringComparer.OrdinalIgnoreCase" />.
+    /// </summary>
+    public string GetGroupKey(ResxFileInfo file)
+    {
+        return Path.Combine(Path.GetDirectoryName(file.FilePath) ?? string.Empty, GetBaseResourceName(file.FileName));
+    }
+
+    private static (string BaseName, string? Culture) SplitFileName(string fileName)
+    {
+        var name = Path.GetFileNameWithoutExtension(fileName);
+        var lastDot = name.LastIndexOf('.');
+        if (lastDot > 0)
         {
-            if (string.IsNullOrWhiteSpace(filePath))
+            var candidate = name.Substring(lastDot + 1);
+            if (TranslatorLanguageResolver.IsValidCultureCode(candidate))
             {
-                return "neutral";
-            }
-
-            var fileNameWithoutExtension = Path.GetFileNameWithoutExtension(filePath);
-            var parts = fileNameWithoutExtension.Split('.');
-
-            if (parts.Length > 1)
-            {
-                var potentialCulture = parts[^1];
-                if (IsValidCultureCode(potentialCulture))
-                {
-                    return potentialCulture;
-                }
+                return (name.Substring(0, lastDot), candidate);
             }
         }
-        catch
-        {
-            // ignore
-        }
 
-        return "neutral";
+        return (name, null);
     }
 
     public List<ResxFileInfo> EnsureSupportedLanguageFiles(List<ResxFileInfo> parsedResources, string projectDefaultLang,
@@ -420,87 +320,57 @@ public class ProjectResxAnalyzer
     {
         var newFiles = new List<ResxFileInfo>();
 
-        try
+        if (supportedLanguages == null || supportedLanguages.Count == 0 || parsedResources == null || parsedResources.Count == 0)
         {
-            if (supportedLanguages == null || supportedLanguages.Count == 0 || parsedResources == null || parsedResources.Count == 0)
+            return newFiles;
+        }
+
+        // Gleiche Gruppierung wie im Orchestrator (Ordner + Basisname). Früher nur nach Basisname: Gleichnamige
+        // Ressourcen in verschiedenen Ordnern wurden vermischt und neue Sprachdateien nur in einem Ordner angelegt.
+        foreach (var group in parsedResources.GroupBy(GetGroupKey, StringComparer.OrdinalIgnoreCase))
+        {
+            var existingLanguages = new HashSet<string>(
+                group.Select(f => GetEffectiveLanguage(f.FilePath, projectDefaultLang)), StringComparer.OrdinalIgnoreCase);
+
+            var sourceFile = group.OrderByDescending(f => f.Entries.Count(e => e.HasTranslation)).First();
+            if (!File.Exists(sourceFile.FilePath))
             {
-                return newFiles;
+                continue;
             }
 
-            var groups = parsedResources.GroupBy(f => GetBaseResourceName(f.FileName));
+            var baseName = GetBaseResourceName(sourceFile.FileName);
+            var dir = Path.GetDirectoryName(sourceFile.FilePath) ?? string.Empty;
 
-            foreach (var group in groups)
+            foreach (var targetLang in supportedLanguages.Where(lang => !existingLanguages.Contains(lang)))
             {
-                var baseName = group.Key;
-                var filesInGroup = group.ToList();
-
-                var existingLanguages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var file in filesInGroup)
+                try
                 {
-                    var lang = GetLanguageFromFileName(file.FilePath);
-                    existingLanguages.Add(lang == "neutral" ? projectDefaultLang : lang);
-                }
+                    var newFileName = $"{baseName}.{targetLang}.resx";
+                    var newFilePath = Path.Combine(dir, newFileName);
 
-                var sourceFile = filesInGroup.OrderByDescending(f => f.Entries?.Count(e => !string.IsNullOrWhiteSpace(e.Value)) ?? 0)
-                    .FirstOrDefault();
+                    logInfo.Info($"Creating new language file: '{newFileName}' using the header metadata from '{sourceFile.FileName}'");
 
-                if (sourceFile == null || !File.Exists(sourceFile.FilePath))
-                {
-                    continue;
-                }
-
-                foreach (var targetLang in supportedLanguages)
-                {
-                    if (existingLanguages.Contains(targetLang))
+                    var newDocument = XDocument.Load(sourceFile.FilePath);
+                    if (newDocument.Root == null)
                     {
                         continue;
                     }
 
-                    try
-                    {
-                        var dir = Path.GetDirectoryName(sourceFile.FilePath) ?? string.Empty;
-                        var newFileName = $"{baseName}.{targetLang}.resx";
-                        var newFilePath = Path.Combine(dir, newFileName);
+                    // Neue Sprachdatei nur mit Header/Schema anlegen, ohne leere <data>-Einträge:
+                    // Die Schlüssel werden erst eingetragen, wenn eine Übersetzung vorliegt. Nicht übersetzte
+                    // Schlüssel fallen zur Laufzeit so auf die neutrale Ressource zurück statt auf "".
+                    newDocument.Root.Elements("data").Remove();
+                    newDocument.Save(newFilePath);
 
-                        logInfo?.Invoke(
-                            $"[AI-Translator] Creating new language file: '{newFileName}' using the header metadata from '{Path.GetFileName(sourceFile.FilePath)}'");
-
-                        var newDocument = XDocument.Load(sourceFile.FilePath);
-                        var root = newDocument.Root;
-                        if (root == null)
-                        {
-                            continue;
-                        }
-
-                        // Neue Sprachdatei nur mit Header/Schema anlegen, ohne leere <data>-Einträge:
-                        // Die Schlüssel werden erst eingetragen, wenn eine Übersetzung vorliegt. Nicht übersetzte
-                        // Schlüssel fallen zur Laufzeit so auf die neutrale Ressource zurück statt auf "".
-                        root.Elements("data").Remove();
-
-                        newDocument.Save(newFilePath);
-
-                        var nFile = new ResxFileInfo(newFilePath) { Entries = new List<ResxEntry>() };
-
-                        newFiles.Add(nFile);
-                    }
-                    catch (Exception ex)
-                    {
-                        logInfo?.Invoke(
-                            $"[AI-Translator Error] Could not create language file for '{targetLang}' in group '{baseName}': {ex.Message}");
-                    }
+                    newFiles.Add(new ResxFileInfo(newFilePath));
+                }
+                catch (Exception ex)
+                {
+                    logInfo.Error($"Could not create language file for '{targetLang}' in group '{baseName}': {ex.Message}");
                 }
             }
         }
-        catch (Exception ex)
-        {
-            logInfo?.Invoke($"[AI-Translator Error] Error in EnsureSupportedLanguageFiles: {ex.Message}");
-        }
 
         return newFiles;
-    }
-
-    private bool IsValidCultureCode(string cultureCode)
-    {
-        return TranslatorLanguageResolver.IsValidCultureCode(cultureCode);
     }
 }

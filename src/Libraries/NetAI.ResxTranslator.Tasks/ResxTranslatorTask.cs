@@ -14,14 +14,10 @@ public class ResxTranslatorTask : Task
     public string? CurrentConfiguration { get; set; }
     public bool IsPublishing { get; set; }
 
+    // Hinweis: *_wpftmp-Projekte werden bereits in der .targets ausgeschlossen (nach Projektname).
+    // Die frühere Prüfung auf ProjectDir.EndsWith("_wpftmp") konnte nie greifen (ProjectDir endet auf '/').
     public override bool Execute()
     {
-        // WPF protection: if project name ends with "_wpftmp", abort silently
-        if (!string.IsNullOrEmpty(ProjectDir) && ProjectDir.EndsWith("_wpftmp", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
         AiTestingConfig config;
         try
         {
@@ -29,45 +25,13 @@ public class ResxTranslatorTask : Task
         }
         catch (Exception ex)
         {
-            Log.LogError($"[ResxTranslator] aitranssettings.json konnte nicht geladen werden: {ex.Message}");
+            Log.LogError($"[ResxTranslator] {AiSettingsLoader.FileName} konnte nicht geladen werden: {ex.Message}");
             return false;
         }
 
         var translatorConfig = config.Translator ?? new TranslatorConfig();
 
-        var modeInput = (translatorConfig.Mode ?? "all").ToLowerInvariant();
-        var config_ = (CurrentConfiguration ?? "Debug").ToLowerInvariant();
-
-        var activeModes = modeInput.Split(',').Select(m => m.Trim()).ToList();
-
-        Log.LogMessage(MessageImportance.High,
-            $"[ResxTranslator] Mode check: Config={config_}, IsPublish={IsPublishing}, Active modes=[{string.Join(", ", activeModes)}]");
-
-        var shouldRun = false;
-
-        if (activeModes.Contains("all"))
-        {
-            shouldRun = true;
-        }
-        else
-        {
-            if (activeModes.Contains("debug") && config_ == "debug" && !IsPublishing)
-            {
-                shouldRun = true;
-            }
-
-            if (activeModes.Contains("release") && config_ == "release" && !IsPublishing)
-            {
-                shouldRun = true;
-            }
-
-            if (activeModes.Contains("publish") && IsPublishing)
-            {
-                shouldRun = true;
-            }
-        }
-
-        if (!shouldRun)
+        if (!ShouldRun(translatorConfig.Mode))
         {
             Log.LogMessage(MessageImportance.High,
                 $"🤖 [ResxTranslator] Skipped. The current state (Config={CurrentConfiguration}, Publish={IsPublishing}) " +
@@ -87,39 +51,11 @@ public class ResxTranslatorTask : Task
             Log.LogMessage(MessageImportance.High, $"[ResxTranslator] Glossary path received: {translatorConfig.GlossaryPath}");
         }
 
-        Log.LogMessage(MessageImportance.High, "🤖 NetAI.ResxTranslator: Starting analysis...");
-
         var collectedIssues = new List<string>();
-        var orchestrator = new ResxTranslationOrchestrator();
 
-        var result = orchestrator.ProcessProject(ProjectDir, translatorConfig, connection: config.AiConfiguration, logInfo: message =>
-        {
-            if (string.IsNullOrWhiteSpace(message))
-            {
-                return;
-            }
-
-            var isError = message.Contains("[AI-Translator Error]") || message.Contains("[AI-Translator CRITICAL]");
-            var isWarning = message.Contains("[AI-Translator Warning]") ||
-                            (message.Contains("[AI-Translator]") && message.Contains("No <SupportedLanguage> tag found"));
-
-            if (isError)
-            {
-                var cleanMessage = message.Replace("[AI-Translator Error]", "").Replace("[AI-Translator CRITICAL]", "").Trim();
-                Log.LogError($"ResxTranslator: {cleanMessage}");
-                collectedIssues.Add($"[ERROR] {cleanMessage}");
-            }
-            else if (isWarning)
-            {
-                var cleanMessage = message.Replace("[AI-Translator Warning]", "").Replace("[AI-Translator]", "").Trim();
-                Log.LogWarning($"ResxTranslator: {cleanMessage}");
-                collectedIssues.Add($"[WARNING] {cleanMessage}");
-            }
-            else
-            {
-                Log.LogMessage(MessageImportance.High, message);
-            }
-        }).GetAwaiter().GetResult();
+        var result = new ResxTranslationOrchestrator()
+            .ProcessProject(ProjectDir, translatorConfig, message => ForwardToMsBuild(message, collectedIssues), config.AiConfiguration)
+            .GetAwaiter().GetResult();
 
         if (!result.Success)
         {
@@ -128,13 +64,63 @@ public class ResxTranslatorTask : Task
         }
 
         var uniqueIssues = collectedIssues.Distinct().ToList();
-
         if (uniqueIssues.Count > 0)
         {
             TryOpenSummaryLog(uniqueIssues);
         }
 
         return result.Success;
+    }
+
+    /// <summary>'all' oder kommagetrennt 'debug', 'release', 'publish'. Leer gilt als 'all'.</summary>
+    private bool ShouldRun(string? mode)
+    {
+        var activeModes = new HashSet<string>(
+            (string.IsNullOrWhiteSpace(mode) ? "all" : mode!).Split(',').Select(m => m.Trim()).Where(m => m.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        var configuration = (CurrentConfiguration ?? "Debug").ToLowerInvariant();
+
+        Log.LogMessage(MessageImportance.High,
+            $"[ResxTranslator] Mode check: Config={configuration}, IsPublish={IsPublishing}, Active modes=[{string.Join(", ", activeModes)}]");
+
+        if (activeModes.Contains("all"))
+        {
+            return true;
+        }
+
+        if (IsPublishing)
+        {
+            return activeModes.Contains("publish");
+        }
+
+        return configuration is "debug" or "release" && activeModes.Contains(configuration);
+    }
+
+    private void ForwardToMsBuild(string message, List<string> collectedIssues)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        switch (TranslatorLog.Classify(message))
+        {
+            case TranslatorLogLevel.Error:
+                var error = TranslatorLog.StripPrefix(message);
+                Log.LogError($"ResxTranslator: {error}");
+                collectedIssues.Add($"[ERROR] {error}");
+                break;
+
+            case TranslatorLogLevel.Warning:
+                var warning = TranslatorLog.StripPrefix(message);
+                Log.LogWarning($"ResxTranslator: {warning}");
+                collectedIssues.Add($"[WARNING] {warning}");
+                break;
+
+            default:
+                Log.LogMessage(MessageImportance.High, message);
+                break;
+        }
     }
 
     private void TryOpenSummaryLog(List<string> issues)

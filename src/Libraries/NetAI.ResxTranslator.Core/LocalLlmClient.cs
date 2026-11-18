@@ -73,8 +73,13 @@ public class LocalLlmClient
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TimeoutException(
+            throw new LlmUnavailableException(
                 $"LLM request to '{_endpoint}' timed out after {_settings.TimeoutMinutes} minute(s) (aiConfiguration.timeoutMinutes).");
+        }
+        catch (HttpRequestException ex)
+        {
+            // Transportfehler (Verbindung abgelehnt, DNS, TLS, …) – HTTP-Statusfehler werden unten separat behandelt
+            throw new LlmUnavailableException($"LLM endpoint '{_endpoint}' is not reachable: {ex.GetBaseException().Message}", ex);
         }
 
         using (response)
@@ -91,8 +96,8 @@ public class LocalLlmClient
                     $"LLM endpoint '{_endpoint}' returned {(int)response.StatusCode} {response.ReasonPhrase}: {body}");
             }
 
-            var json = JObject.Parse(responseString);
-            return json["choices"]?[0]?["message"]?["content"]?.ToString() ?? string.Empty;
+            // SelectToken liefert null statt einer Exception, wenn "choices" fehlt oder leer ist
+            return JObject.Parse(responseString).SelectToken("choices[0].message.content")?.ToString() ?? string.Empty;
         }
     }
 }

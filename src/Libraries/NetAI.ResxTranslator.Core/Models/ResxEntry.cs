@@ -2,15 +2,13 @@
 
 public class ResxEntry
 {
-    private bool? _hasTranslation;
     public string Key { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public string Comment { get; set; } = string.Empty;
 
-    public bool HasTranslation
-    {
-        // Nutzt den manuell gesetzten Wert, falls vorhanden; andernfalls wird gerechnet
-        get => _hasTranslation ?? !string.IsNullOrWhiteSpace(Value);
-        set => _hasTranslation = value;
-    }
+    /// <summary>
+    ///     Immer aus <see cref="Value" /> berechnet. (Früher setzbar – ein einmal gesetzter Wert lief
+    ///     dann bei späteren Änderungen von <see cref="Value" /> auseinander.)
+    /// </summary>
+    public bool HasTranslation => !string.IsNullOrWhiteSpace(Value);
 }

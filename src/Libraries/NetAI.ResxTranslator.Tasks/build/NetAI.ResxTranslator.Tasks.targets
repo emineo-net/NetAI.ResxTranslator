@@ -11,7 +11,7 @@
 		<ResxTranslatorActive Condition="'$(ResxTranslatorEnabled)' != 'false' And '$(DesignTimeBuild)' != 'true' And '$(ResxTranslatorTaskExists)' == 'true' And !$(MSBuildProjectName.EndsWith('_wpftmp'))">true</ResxTranslatorActive>
 
 		<!-- Bei Multi-Targeting soll die Übersetzung nur im ersten Target Framework laufen -->
-		<_ResxTranslatorFirstTfm Condition="'$(TargetFrameworks)' != ''">$(TargetFrameworks.Split(';')[0])</_ResxTranslatorFirstTfm>
+		<_ResxTranslatorFirstTfm Condition="'$(TargetFrameworks)' != ''">$(TargetFrameworks.Split(';')[0].Trim())</_ResxTranslatorFirstTfm>
 		<_ResxTranslatorIsFirstTfm>false</_ResxTranslatorIsFirstTfm>
 		<_ResxTranslatorIsFirstTfm Condition="'$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '$(_ResxTranslatorFirstTfm)'">true</_ResxTranslatorIsFirstTfm>
 

@@ -3,7 +3,6 @@ using NetAI.ResxTranslator.Cli.Logging;
 using NetAI.ResxTranslator.Core;
 using NetAI.ResxTranslator.Core.Config;
 using NetAI.ResxTranslator.Core.Models;
-using Newtonsoft.Json;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -19,11 +18,17 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, TranslateCommandSettings settings)
     {
+        if (settings.NoColor)
+        {
+            // Gilt für alle Spectre-Ausgaben (Status, Ergebnis, Logs) – nicht nur für die Logzeilen.
+            AnsiConsole.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
+        }
+
         var projectDir = Path.GetFullPath(settings.ProjectDir);
 
         if (!Directory.Exists(projectDir))
         {
-            WriteError(settings, $"Project directory not found: {projectDir}");
+            WriteResult(settings, success: false, error: $"Project directory not found: {projectDir}");
             return ExitCodes.ConfigurationError;
         }
 
@@ -34,40 +39,33 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
         }
         catch (Exception ex)
         {
-            WriteError(settings, $"Config error: {ex.Message}");
+            WriteResult(settings, success: false, error: $"Config error: {ex.Message}");
             return ExitCodes.ConfigurationError;
         }
 
-        var translator = config.Translator ?? new TranslatorConfig();
         var log = BuildLog(settings);
         var orchestrator = new ResxTranslationOrchestrator();
+        Task<ResxTranslationResult> Run() => orchestrator.ProcessProject(projectDir, config, log);
 
         if (!settings.Json)
         {
-            AnsiConsole.MarkupLine($"[blue]Translating .resx files in[/] [grey]{projectDir}[/]");
+            AnsiConsole.MarkupLine($"[blue]Translating .resx files in[/] [grey]{Markup.Escape(projectDir)}[/]");
         }
 
         ResxTranslationResult result;
         try
         {
-            if (settings.Json)
-            {
-                result = await orchestrator.ProcessProject(projectDir, translator, log, config.AiConfiguration).ConfigureAwait(false);
-            }
-            else
-            {
-                result = await AnsiConsole.Status()
+            result = settings.Json
+                ? await Run().ConfigureAwait(false)
+                : await AnsiConsole.Status()
                     .Spinner(Spinner.Known.Dots)
                     .SpinnerStyle(Style.Parse("blue"))
-                    .StartAsync(
-                        $"Translating [yellow]{Path.GetFileName(projectDir)}[/]…",
-                        _ => orchestrator.ProcessProject(projectDir, translator, log, config.AiConfiguration))
+                    .StartAsync($"Translating [yellow]{Markup.Escape(Path.GetFileName(projectDir))}[/]…", _ => Run())
                     .ConfigureAwait(false);
-            }
         }
         catch (Exception ex)
         {
-            WriteResult(settings, success: false, error: ex.Message);
+            WriteResult(settings, success: false, error: $"Translation failed: {ex.Message}");
             return ExitCodes.UnhandledError;
         }
 
@@ -77,7 +75,7 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
             return ExitCodes.Success;
         }
 
-        WriteResult(settings, success: false, error: result.ErrorMessage ?? "Translation failed.");
+        WriteResult(settings, success: false, error: $"Translation failed: {result.ErrorMessage ?? "unknown error"}");
         return ExitCodes.TranslationFailed;
     }
 
@@ -85,40 +83,23 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
     // Config loading
     // ---------------------------------------------------------------------
 
+    /// <summary><c>--config FILE</c>, sonst die nächste aitranssettings.json aufwärts ab <paramref name="projectDir" />.</summary>
     private static AiTestingConfig LoadConfig(string projectDir, string? explicitPath)
     {
-        string path;
-
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            path = Path.GetFullPath(explicitPath);
-            if (!File.Exists(path))
-            {
-                throw new FileNotFoundException($"Config file not found: {path}", path);
-            }
-
-            var json = File.ReadAllText(path);
-            var config = JsonConvert.DeserializeObject<AiTestingConfig>(json)
-                ?? throw new InvalidOperationException($"Failed to parse '{path}'.");
-
-            config.AiConfiguration?.Normalize();
-            config.AiConfiguration?.Validate();
-            return config;
+            return AiSettingsLoader.LoadFile(Path.GetFullPath(explicitPath));
         }
 
-        // Discover upward from the project directory.
-        var dir = new DirectoryInfo(projectDir);
-        while (dir is not null)
+        for (var dir = new DirectoryInfo(projectDir); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "aitranssettings.json")))
+            if (File.Exists(Path.Combine(dir.FullName, AiSettingsLoader.FileName)))
             {
                 return AiSettingsLoader.Load(dir.FullName);
             }
-            dir = dir.Parent;
         }
 
-        throw new FileNotFoundException(
-            $"No aitranssettings.json found in '{projectDir}' or any parent directory.");
+        throw new FileNotFoundException($"No {AiSettingsLoader.FileName} found in '{projectDir}' or any parent directory.");
     }
 
     // ---------------------------------------------------------------------
@@ -132,28 +113,14 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
             return settings.Verbose ? msg => Console.Error.WriteLine(msg) : null;
         }
 
-        return new SpectreLog(settings.Verbose, settings.NoColor).Info;
-    }
-
-    private static void WriteError(TranslateCommandSettings settings, string message)
-    {
-        if (settings.Json)
-        {
-            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
-                new { success = false, error = message }, JsonOpts));
-        }
-        else
-        {
-            AnsiConsole.MarkupLine($"[red]{Markup.Escape(message)}[/]");
-        }
+        return new SpectreLog(settings.Verbose).Info;
     }
 
     private static void WriteResult(TranslateCommandSettings settings, bool success, string? error)
     {
         if (settings.Json)
         {
-            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
-                new { success, error }, JsonOpts));
+            Console.WriteLine(JsonSerializer.Serialize(new { success, error }, JsonOpts));
         }
         else if (success)
         {
@@ -161,7 +128,7 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
         }
         else
         {
-            AnsiConsole.MarkupLine($"[red]✗ Translation failed:[/] {Markup.Escape(error ?? "unknown")}");
+            AnsiConsole.MarkupLine($"[red]✗ {Markup.Escape(error ?? "unknown error")}[/]");
         }
     }
 }
