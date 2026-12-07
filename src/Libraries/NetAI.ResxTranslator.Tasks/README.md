@@ -229,6 +229,7 @@ Check the following in order:
 2. Is `aitranssettings.json` at the project root? The task searches upward from `ProjectDir` and stops at the first match.
 3. Are there actually missing translations? Only entries with an empty `<value>` are translated.
 4. Is the LLM reachable? A wrong `baseUrl` (or missing trailing `/`) will produce an error in the build log.
+5. Did the model change a placeholder? Translations whose `{0}`/`%s` placeholders differ from the source text are discarded with a warning and requested again on the next build.
 
 ### "The build is slow."
 

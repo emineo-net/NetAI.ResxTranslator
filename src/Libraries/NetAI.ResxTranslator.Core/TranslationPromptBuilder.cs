@@ -11,6 +11,7 @@ public class TranslationPromptBuilder
     private const int BatchSize = 20;
     private const int DomainSampleSize = 15;
     private const int MaxDomainLength = 50;
+    private const int MaxCommentLength = 300;
 
     private const string DomainAnalysisSystemPrompt = """
                                                       You are a linguistic analyzer. Analyze the following software localization strings and determine the primary industry, topic, or domain (e.g., Medical, Finance, Automotive, Gaming, E-Commerce, General IT).
@@ -50,9 +51,15 @@ public class TranslationPromptBuilder
     /// <summary>
     ///     Generiert den Input und den System-Prompt für die einmalige Domänen-Analyse.
     /// </summary>
-    public (string SystemPrompt, string AnalysisInput) BuildDomainAnalysisPrompt(ApiTranslationRequest request)
+    /// <param name="projectContext">Optionaler <c>translator.context</c> (Branche, Zielgruppe, …), wird der Analyse vorangestellt.</param>
+    public (string SystemPrompt, string AnalysisInput) BuildDomainAnalysisPrompt(ApiTranslationRequest request, string? projectContext = null)
     {
         var analysisInput = string.Join("\n", request.Items.Take(DomainSampleSize).Select(i => i.SourceText));
+        if (!string.IsNullOrWhiteSpace(projectContext))
+        {
+            analysisInput = $"Project description: {projectContext!.Trim()}\n\nStrings:\n{analysisInput}";
+        }
+
         return (DomainAnalysisSystemPrompt, analysisInput);
     }
 
@@ -76,14 +83,19 @@ public class TranslationPromptBuilder
     ///     Teilt die Items in Batches auf und generiert für jeden Batch den System-Prompt und den strukturierten User-Input.
     /// </summary>
     /// <param name="additionalInstructions">Optionaler <c>aiConfiguration.systemPrompt</c>, wird an jeden Batch-Prompt angehängt.</param>
+    /// <param name="projectContext">Optionaler <c>translator.context</c>, erscheint im Kontext-Abschnitt jedes Batch-Prompts.</param>
     public List<TranslationBatchPromptResult> BuildBatchPrompts(ApiTranslationRequest request, string detectedDomain,
-        string? additionalInstructions = null)
+        string? additionalInstructions = null, string? projectContext = null)
     {
         var domainContextPrompt = $$"""
                                     ### CONTEXT / DOMAIN KNOWLEDGE:
                                     - The software being translated belongs to the domain: **{{SanitizeDomain(detectedDomain)}}**.
                                     - Use terminology, vocabulary, and jargon appropriate for this specific field.
                                     """;
+        if (!string.IsNullOrWhiteSpace(projectContext))
+        {
+            domainContextPrompt += $"\n- Project description: {projectContext!.Trim()}";
+        }
 
         var results = new List<TranslationBatchPromptResult>();
         var items = request.Items;
@@ -116,6 +128,18 @@ public class TranslationPromptBuilder
                                  {{guidelines}}
                                  """;
 
+            // .resx-<comment> als Hinweise für den Übersetzer – im System-Prompt statt in der Eingabe,
+            // damit das [KEY:…]-Format und der Parser unverändert bleiben.
+            var notes = batch.Where(item => !string.IsNullOrWhiteSpace(item.Comment)).ToList();
+            if (notes.Count > 0)
+            {
+                systemPrompt += "\n\n### TRANSLATOR NOTES (context for individual keys; do NOT translate or output them):";
+                foreach (var item in notes)
+                {
+                    systemPrompt += $"\n- {item.Key}: {SanitizeComment(item.Comment)}";
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(additionalInstructions))
             {
                 systemPrompt += $"\n\n### ADDITIONAL INSTRUCTIONS (from {AiSettingsLoader.FileName}):\n{additionalInstructions}";
@@ -130,6 +154,15 @@ public class TranslationPromptBuilder
         }
 
         return results;
+    }
+
+    /// <summary>Kommentar einzeilig machen und begrenzen, damit er den Prompt nicht dominiert.</summary>
+    private static string SanitizeComment(string comment)
+    {
+        var text = string.Join(" ", comment.Split(new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => part.Trim())
+            .Where(part => part.Length > 0));
+        return text.Length > MaxCommentLength ? text.Substring(0, MaxCommentLength) + "…" : text;
     }
 
     private static string BuildSentenceKeyGuidelines(string targetLanguage)

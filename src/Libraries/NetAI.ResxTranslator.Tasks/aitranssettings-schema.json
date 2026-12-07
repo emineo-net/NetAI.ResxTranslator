@@ -10,41 +10,41 @@
     "version": {
       "type": "string",
       "default": "1.1",
-      "description": "Die Version der Konfigurationsdatei."
+      "description": "Version of the configuration file."
     },
 
     "translator": {
       "type": "object",
-      "description": "Einstellungen für den AI-Resx-Translator. Ersetzt die früheren .csproj-Properties.",
+      "description": "Settings for the AI .resx translator. Replaces the former .csproj properties.",
       "additionalProperties": false,
-      "required": [ "mode", "apiKey", "context", "glossaryPath", "defaultLanguage", "supportedLanguages" ],
+      "required": [ "mode", "context", "defaultLanguage", "supportedLanguages" ],
       "properties": {
         "mode": {
           "type": "string",
           "default": "all",
-          "description": "Wann übersetzt wird: 'all' oder kommagetrennt 'debug', 'release', 'publish'."
+          "description": "When to translate: 'all' or comma-separated 'debug', 'release', 'publish'."
         },
         "apiKey": {
           "type": "string",
           "deprecated": true,
-          "description": "DEPRECATED – bitte aiConfiguration.apiKey oder aiConfiguration.apiKeyEnvVar verwenden. Leer lassen ('') für 'nicht gesetzt'."
+          "description": "DEPRECATED – use aiConfiguration.apiKey or aiConfiguration.apiKeyEnvVar instead. Leave empty ('') for 'not set'."
         },
         "context": {
           "type": "string",
-          "description": "Zusätzlicher Kontext für den Übersetzer. Leer lassen ('') für 'nicht gesetzt'."
+          "description": "Additional context for the translator (industry, audience, …). Leave empty ('') for 'not set'."
         },
         "glossaryPath": {
           "type": "string",
-          "description": "Pfad zur Glossar-Datei (relativ zum Projektverzeichnis). Leer lassen ('') für 'nicht gesetzt'."
+          "description": "Reserved for a future glossary file (relative to the project directory). Currently ignored."
         },
         "defaultLanguage": {
           "type": "string",
           "default": "en",
-          "description": "Kulturcode der neutralen .resx-Dateien."
+          "description": "Culture code of the neutral .resx files."
         },
         "supportedLanguages": {
           "type": "array",
-          "description": "Zielsprachen als Kulturcodes, z. B. [\"de\", \"fr\"].",
+          "description": "Target languages as culture codes, e.g. [\"de\", \"fr\"].",
           "items": { "type": "string" },
           "uniqueItems": true
         }
@@ -53,7 +53,7 @@
 
     "aiConfiguration": {
       "type": "object",
-      "description": "Verbindung zum OpenAI-kompatiblen LLM-Endpoint (lokal oder gehostet).",
+      "description": "Connection to the OpenAI-compatible LLM endpoint (local or hosted).",
       "additionalProperties": false,
       "required": [ "baseUrl", "model", "temperature", "timeoutMinutes", "systemPrompt", "apiKey", "apiKeyEnvVar" ],
       "properties": {
@@ -61,41 +61,41 @@
           "type": "string",
           "pattern": "^$|/$",
           "default": "http://localhost:8081/",
-          "description": "Absolute URL des Endpoints – muss mit '/' enden. Leer lassen ('') für lokalen Default 'http://localhost:8081/'. Beispiele: 'http://localhost:11434/' (Ollama), 'https://api.openai.com/'."
+          "description": "Absolute URL of the endpoint – must end with '/'. Leave empty ('') for the local default 'http://localhost:8081/'. Examples: 'http://localhost:11434/' (Ollama), 'https://api.openai.com/'."
         },
         "model": {
           "type": "string",
           "default": "gpt-4o",
-          "description": "Modell-Bezeichner. Leer lassen ('') für Default 'gpt-4o'. Beispiele: 'llama3.1', 'claude-3-5-sonnet'."
+          "description": "Model identifier. Leave empty ('') for the default 'gpt-4o'. Examples: 'llama3.1', 'claude-3-5-sonnet'."
         },
         "temperature": {
           "type": "number",
           "minimum": 0.0,
           "maximum": 2.0,
           "default": 0.2,
-          "description": "Kreativität (0.0 = deterministisch, 2.0 = maximal kreativ)."
+          "description": "Creativity (0.0 = deterministic, 2.0 = maximum creativity)."
         },
         "timeoutMinutes": {
           "type": "integer",
           "minimum": 0,
           "default": 5,
-          "description": "HTTP-Timeout in Minuten. 0 = Default (5 Minuten)."
+          "description": "HTTP timeout in minutes. 0 = default (5 minutes)."
         },
         "systemPrompt": {
           "type": "string",
-          "description": "System-Prompt für das Modell. Leer lassen ('') für 'kein System-Prompt'."
+          "description": "Additional instructions appended to every translation prompt. Leave empty ('') for none."
         },
         "apiKey": {
           "type": "string",
-          "description": "Inline-API-Key. Leer lassen ('') für 'nicht gesetzt'. Gegenseitig ausschließend mit apiKeyEnvVar (nur wenn beide nicht leer sind). Nicht ins Repository committen."
+          "description": "Inline API key. Leave empty ('') for 'not set'. Mutually exclusive with apiKeyEnvVar (only when both are non-empty). Do not commit it to the repository."
         },
         "apiKeyEnvVar": {
           "type": "string",
-          "description": "Name der Umgebungsvariable mit dem API-Key. Leer lassen ('') für 'nicht gesetzt'. Gegenseitig ausschließend mit apiKey (nur wenn beide nicht leer sind)."
+          "description": "Name of the environment variable holding the API key. Leave empty ('') for 'not set'. Mutually exclusive with apiKey (only when both are non-empty)."
         }
       },
       "not": {
-        "description": "apiKey und apiKeyEnvVar dürfen nicht gleichzeitig befüllt sein (leere Strings sind erlaubt).",
+        "description": "apiKey and apiKeyEnvVar must not both be set (empty strings are allowed).",
         "properties": {
           "apiKey": { "minLength": 1 },
           "apiKeyEnvVar": { "minLength": 1 }

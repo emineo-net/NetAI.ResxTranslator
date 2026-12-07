@@ -45,7 +45,22 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
 
         var log = BuildLog(settings);
         var orchestrator = new ResxTranslationOrchestrator();
-        Task<ResxTranslationResult> Run() => orchestrator.ProcessProject(projectDir, config, log);
+
+        if (settings.DryRun)
+        {
+            return DryRun(orchestrator, projectDir, config, log, settings);
+        }
+
+        // Ctrl+C: Prozess nicht hart beenden, sondern den Lauf abbrechen – bereits gelieferte Übersetzungen
+        // werden noch gespeichert, keine Datei bleibt halb geschrieben, Exitcode 130.
+        using var cts = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+        Console.CancelKeyPress += onCancel;
+        Task<ResxTranslationResult> Run() => orchestrator.ProcessProject(projectDir, config, log, cts.Token);
 
         if (!settings.Json)
         {
@@ -68,6 +83,16 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
             WriteResult(settings, success: false, error: $"Translation failed: {ex.Message}");
             return ExitCodes.UnhandledError;
         }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+        }
+
+        if (cts.IsCancellationRequested)
+        {
+            WriteResult(settings, success: false, error: "Cancelled.");
+            return ExitCodes.Cancelled;
+        }
 
         if (result.Success)
         {
@@ -77,6 +102,50 @@ public sealed class TranslateCommand : AsyncCommand<TranslateCommandSettings>
 
         WriteResult(settings, success: false, error: $"Translation failed: {result.ErrorMessage ?? "unknown error"}");
         return ExitCodes.TranslationFailed;
+    }
+
+    /// <summary><c>--dry-run</c>: Lücken je Datei anzeigen, ohne LLM-Aufruf und ohne Dateien zu ändern.</summary>
+    private static int DryRun(ResxTranslationOrchestrator orchestrator, string projectDir, AiTestingConfig config, Action<string>? log,
+        TranslateCommandSettings settings)
+    {
+        var report = orchestrator.AnalyzeGaps(projectDir, config.Translator ?? new TranslatorConfig(), log);
+        if (!report.Success)
+        {
+            WriteResult(settings, success: false, error: $"Analysis failed: {report.ErrorMessage ?? "unknown error"}");
+            return ExitCodes.TranslationFailed;
+        }
+
+        var files = report.Files.Select(f => new
+        {
+            file = Path.GetRelativePath(projectDir, f.FilePath),
+            language = f.Language,
+            newFile = f.IsNewFile,
+            missingKeys = f.MissingKeys
+        }).ToList();
+
+        if (settings.Json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { success = true, error = (string?)null, dryRun = true, files }, JsonOpts));
+            return ExitCodes.Success;
+        }
+
+        if (files.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[green]✓ Nothing to translate.[/] [grey](dry run, nothing was changed)[/]");
+            return ExitCodes.Success;
+        }
+
+        var table = new Table().AddColumn("File").AddColumn("Language").AddColumn(new TableColumn("Missing").RightAligned());
+        foreach (var f in files)
+        {
+            var name = Markup.Escape(f.file) + (f.newFile ? " [yellow](new)[/]" : string.Empty);
+            table.AddRow(name, Markup.Escape(f.language), f.missingKeys.Count.ToString());
+        }
+
+        AnsiConsole.Write(table);
+        AnsiConsole.MarkupLine(
+            $"[blue]{files.Sum(f => f.missingKeys.Count)} missing translation(s) in {files.Count} file(s).[/] [grey](dry run, nothing was changed)[/]");
+        return ExitCodes.Success;
     }
 
     // ---------------------------------------------------------------------

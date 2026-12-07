@@ -157,6 +157,7 @@ netai-resx translate ./src/MyApp
 | `-v`, `--verbose` | Show every log line from the orchestrator. |
 | `--no-color` | Disable ANSI colors (useful when piping to a file). |
 | `--json` | Machine-readable JSON on **stdout**, logs on **stderr**. Ideal for CI. |
+| `--dry-run` | List the missing translations per file (including language files that would be created) without calling the LLM or changing any file. Exit code `0` when the analysis succeeds, `2` when a `.resx` file could not be read or another error was reported. |
 
 ### Global
 
@@ -177,7 +178,7 @@ The CLI uses well-defined exit codes so your pipeline can react intelligently:
 | `1`  | `ConfigurationError`| Project directory missing, config file invalid, schema error. |
 | `2`  | `TranslationFailed` | The engine ran but reported a failure (e.g., LLM unreachable). |
 | `99` | `UnhandledError`    | Unexpected exception. Check stderr for details.               |
-| `130`| `Cancelled`         | Terminated by Ctrl+C.                                         |
+| `130`| `Cancelled`         | Terminated by Ctrl+C. Translations received so far are saved. |
 
 **Example CI snippet:**
 
@@ -217,6 +218,19 @@ With `--json`, the tool writes a single JSON object to **stdout** and sends ever
 
 Verbose logs (`-v`) go to stderr, so they never pollute the JSON.
 
+**With `--dry-run`:**
+
+```json
+{
+  "success": true,
+  "error": null,
+  "dryRun": true,
+  "files": [
+    { "file": "Properties/Resources.de.resx", "language": "de", "newFile": false, "missingKeys": [ "Save", "Cancel" ] }
+  ]
+}
+```
+
 **Example — fail a GitHub Actions step on any translation error:**
 
 ```yaml
@@ -235,6 +249,12 @@ Verbose logs (`-v`) go to stderr, so they never pollute the JSON.
 
 ```bash
 netai-resx translate ./src/MyApp -v
+```
+
+### See what would be translated, without calling the LLM
+
+```bash
+netai-resx translate ./src/MyApp --dry-run
 ```
 
 ### Use an explicit config file

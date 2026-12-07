@@ -5,8 +5,10 @@ using Task = Microsoft.Build.Utilities.Task;
 
 namespace NetAI.ResxTranslator.Tasks;
 
-public class ResxTranslatorTask : Task
+public class ResxTranslatorTask : Task, ICancelableTask
 {
+    private readonly CancellationTokenSource _cancellation = new();
+
     [Required] public string ProjectDir { get; set; } = string.Empty;
 
     // Nur noch das, was sich aus dem Build-Kontext ergibt,
@@ -25,7 +27,7 @@ public class ResxTranslatorTask : Task
         }
         catch (Exception ex)
         {
-            Log.LogError($"[ResxTranslator] {AiSettingsLoader.FileName} konnte nicht geladen werden: {ex.Message}");
+            Log.LogError($"[ResxTranslator] {AiSettingsLoader.FileName} could not be loaded: {ex.Message}");
             return false;
         }
 
@@ -48,14 +50,21 @@ public class ResxTranslatorTask : Task
 
         if (!string.IsNullOrEmpty(translatorConfig.GlossaryPath))
         {
-            Log.LogMessage(MessageImportance.High, $"[ResxTranslator] Glossary path received: {translatorConfig.GlossaryPath}");
+            Log.LogWarning($"ResxTranslator: 'translator.glossaryPath' is reserved and currently ignored ('{translatorConfig.GlossaryPath}').");
         }
 
         var collectedIssues = new List<string>();
 
         var result = new ResxTranslationOrchestrator()
-            .ProcessProject(ProjectDir, translatorConfig, message => ForwardToMsBuild(message, collectedIssues), config.AiConfiguration)
+            .ProcessProject(ProjectDir, translatorConfig, message => ForwardToMsBuild(message, collectedIssues), config.AiConfiguration,
+                _cancellation.Token)
             .GetAwaiter().GetResult();
+
+        if (_cancellation.IsCancellationRequested)
+        {
+            // Build abgebrochen (Ctrl+C / VS "Abbrechen"): kein zusätzlicher Fehler, MSBuild meldet den Abbruch selbst.
+            return false;
+        }
 
         if (!result.Success)
         {
@@ -70,6 +79,12 @@ public class ResxTranslatorTask : Task
         }
 
         return result.Success;
+    }
+
+    /// <summary>Wird von MSBuild bei Build-Abbruch aufgerufen; bricht laufende LLM-Anfragen ab.</summary>
+    public void Cancel()
+    {
+        _cancellation.Cancel();
     }
 
     /// <summary>'all' oder kommagetrennt 'debug', 'release', 'publish'. Leer gilt als 'all'.</summary>

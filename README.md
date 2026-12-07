@@ -99,12 +99,12 @@ If you prefer to run a model server yourself (Ollama, LM Studio, llama.cpp), tha
 
 - **`.resx`-aware analysis** — Discovers, parses, and understands your resource files, including satellite files per culture. Ignores `bin/`, `obj/`, and `.git/`.
 - **AI-driven translation** — Fills in missing entries based on your default-language text. Already-translated entries are never re-sent.
-- **Domain-aware prompting** — A one-shot analysis call detects the software's domain (e.g., *Medical Software*, *E-commerce UI*, *Automotive Infotainment*) and injects it into every subsequent translation prompt. Terminology feels native, not literal.
+- **Domain-aware prompting** — A one-shot analysis call detects the software's domain (e.g., *Medical Software*, *E-commerce UI*, *Automotive Infotainment*) and injects it into every subsequent translation prompt. Terminology feels native, not literal. `translator.context` and the `<comment>` of each `.resx` entry are passed to the model as extra context.
 - **Batch processing** — Missing keys are grouped into batches of 20, so a single request covers many entries and token cost stays low.
 - **Local *and* cloud LLMs** — Works with any OpenAI-compatible endpoint: LLMRunner, llama.cpp, Ollama, LM Studio, OpenAI, Azure OpenAI, or your own corporate proxy.
-- **Placeholder-safe** — `{0}`, `{name}`, `%s`, `\n`, `\t` are preserved verbatim. The model is instructed to treat them as immutable, and the response parser validates the output.
+- **Placeholder-safe** — `{0}`, `{name}`, `%s`, `\n`, `\t` are preserved verbatim. The model is instructed to treat them as immutable, and the response parser checks `{…}` and `%…` placeholders: a translation whose placeholders differ from the source text is discarded with a warning and requested again on the next run.
 - **Automatic file creation** — Declare `supportedLanguages` and missing satellite `.resx` files are generated from the neutral resource on the fly.
-- **Idempotent & incremental** — Only empty or absent entries are filled; existing values are never overwritten, and a file is only rewritten when something was added (formatting, line endings and comments are preserved). Keys the model did not answer stay empty and are retried on the next run. Re-running is cheap.
+- **Idempotent & incremental** — Only empty or absent entries are filled; existing values are never overwritten, and a file is only rewritten when something was added (formatting, line endings and comments are preserved). Keys the model did not answer stay empty and are retried on the next run. If a request fails halfway through a file, the translations received so far are still saved. Leading and trailing spaces of the source text (e.g. `"Total: "`) are kept. Re-running is cheap.
 - **One config file** — All behavior is driven by `aitranssettings.json` with full JSON Schema validation in VS, Rider, and VS Code.
 - **Two entry points, one engine** — NuGet build task and `netai-resx` CLI share the same `Core`.
 - **Safe by default** — Skips design-time builds, respects multi-targeting, can be disabled per build.
@@ -123,10 +123,10 @@ The same pipeline runs whether you trigger it from MSBuild or the CLI:
    `TranslatorLanguageResolver` validates `defaultLanguage` and `supportedLanguages` against `CultureInfo`. Invalid codes are reported and ignored — no silent misbehavior.
 
 3. **Satellite Generation**
-   For each resource base name, missing `<name>.<culture>.resx` files are created with the header of the neutral file and no entries. Keys are added only once a translation exists, so untranslated keys fall back to the neutral resource at runtime.
+   For each resource base name, missing `<name>.<culture>.resx` files are created with the header of the neutral file and no entries (resource groups without any translatable text, e.g. a form `.resx` holding only images, are skipped). Keys are added only once a translation exists, so untranslated keys fall back to the neutral resource at runtime.
 
 4. **Gap Detection**
-   Collected are entries with an empty value, plus keys that exist in the neutral file but are absent from the culture file. Non-string resources (`type`/`mimetype`, e.g. images) are ignored. Existing translations are never sent and never overwritten.
+   Collected are entries with an empty value, plus keys that exist in the neutral file but are absent from the culture file. Non-string resources (`type`/`mimetype`, e.g. images) and WinForms designer metadata (keys starting with `>>`) are ignored. Existing translations are never sent and never overwritten.
 
 5. **Source Text Lookup**
    For each missing key, source text is taken from the neutral file (or any sibling that has a value) — that's what gets sent to the LLM.
@@ -310,7 +310,7 @@ The same `aiConfiguration` block works for every endpoint — only the values ch
 | Field            | Type     | Default (when empty)     | Description                                                              |
 |------------------|----------|--------------------------|--------------------------------------------------------------------------|
 | `baseUrl`        | `string` | `http://localhost:8081/` | Endpoint URL — **must end with `/`**.                                    |
-| `timeoutMinutes` | `integer`| `5`                      | HTTP timeout in minutes.                                                 |
+| `timeoutMinutes` | `integer`| `5`                      | HTTP timeout in minutes, per request. HTTP 429/500/502/503/504 are retried up to 3 times (honouring `Retry-After`, max. 60 s). |
 | `systemPrompt`   | `string` | *(none)*                 | System role and rules for the model.                                     |
 | `apiKey`         | `string` | *(none)*                 | API key directly in the file — **mutually exclusive with `apiKeyEnvVar`**. |
 | `apiKeyEnvVar`   | `string` | *(none)*                 | Name of the env var holding the key — **mutually exclusive with `apiKey`**. |
@@ -459,7 +459,7 @@ docker run -e OPENAI_API_KEY="sk-…" your-image
 |-----------------------|----------|---------|-------------------------------------------------------------------|
 | `mode`                | string   | `all`   | `all` or comma-separated: `debug`, `release`, `publish` *(Tasks only)* |
 | `apiKey`              | string   | `""`    | **Deprecated** — use `aiConfiguration.apiKey` / `apiKeyEnvVar`    |
-| `context`             | string   | `""`    | Additional context for the translator (industry, tone, …)         |
+| `context`             | string   | `""`    | Short project description (industry, audience, tone, …), added to the domain analysis and every translation prompt |
 | `glossaryPath`        | string   | `""`    | Path to a glossary file for consistent terminology *(reserved)*   |
 | `defaultLanguage`     | string   | `en`    | Culture code of the neutral `.resx` files                         |
 | `supportedLanguages`  | string[] | `[]`    | Target culture codes, e.g. `["de", "fr"]`                         |
@@ -501,9 +501,9 @@ NetAI.ResxTranslator.Cli/
 - ✅ MSBuild task documentation
 - ✅ Command-line tool (`netai-resx`)
 - ✅ Companion app **LLMRunner** for local-model setup
+- ✅ Context injection — `translator.context` and `.resx` comments are fed into the prompts
 - **Translation memory** — avoid retranslating identical strings across builds
 - **Glossary validation** — warn when a glossary term is not respected
-- **Context injection** — feed `translator.context` into the domain-analysis prompt
 - **Pluggable providers** — explicit provider abstractions beyond OpenAI-compatible HTTP
 
 ---

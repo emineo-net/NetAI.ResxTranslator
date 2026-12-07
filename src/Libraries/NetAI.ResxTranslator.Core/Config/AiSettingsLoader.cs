@@ -12,14 +12,14 @@ public static class AiSettingsLoader
     {
         if (string.IsNullOrWhiteSpace(projectDir))
         {
-            throw new ArgumentException("ProjectDir darf nicht leer sein.", nameof(projectDir));
+            throw new ArgumentException("The project directory must not be empty.", nameof(projectDir));
         }
 
         var path = Path.Combine(projectDir, FileName);
 
         if (!File.Exists(path))
         {
-            throw new FileNotFoundException($"{FileName} wurde in '{projectDir}' nicht gefunden.", path);
+            throw new FileNotFoundException($"{FileName} was not found in '{projectDir}'.", path);
         }
 
         return LoadFile(path);
@@ -30,11 +30,11 @@ public static class AiSettingsLoader
     {
         if (!File.Exists(path))
         {
-            throw new FileNotFoundException($"Konfigurationsdatei '{path}' wurde nicht gefunden.", path);
+            throw new FileNotFoundException($"Configuration file '{path}' was not found.", path);
         }
 
         var config = JsonConvert.DeserializeObject<AiTestingConfig>(File.ReadAllText(path))
-                     ?? throw new InvalidOperationException($"'{path}' konnte nicht geparst werden.");
+                     ?? throw new InvalidOperationException($"'{path}' could not be parsed.");
 
         config.AiConfiguration?.Normalize();
         config.AiConfiguration?.Validate();

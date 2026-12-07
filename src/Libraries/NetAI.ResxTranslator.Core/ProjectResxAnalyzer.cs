@@ -64,8 +64,10 @@ public class ProjectResxAnalyzer
                 {
                     var name = element.Attribute("name")?.Value;
 
-                    // Nicht-String-Ressourcen (Bilder, Dateiverweise, serialisierte Objekte) sind nicht übersetzbar
-                    if (string.IsNullOrEmpty(name) || element.Attribute("type") != null || element.Attribute("mimetype") != null)
+                    // Nicht-String-Ressourcen (Bilder, Dateiverweise, serialisierte Objekte) sind nicht übersetzbar,
+                    // ebenso WinForms-Designer-Metadaten (">>button1.Type", ">>$this.Name", …)
+                    if (string.IsNullOrEmpty(name) || name!.StartsWith(">>", StringComparison.Ordinal) ||
+                        element.Attribute("type") != null || element.Attribute("mimetype") != null)
                     {
                         continue;
                     }
@@ -191,7 +193,7 @@ public class ProjectResxAnalyzer
                 stream.Write(newLineBytes, 0, newLineBytes.Length);
             }
 
-            File.WriteAllBytes(filePath, stream.ToArray());
+            WriteAllBytesAtomic(filePath, stream.ToArray());
             return written;
         }
         catch (XmlException ex)
@@ -204,6 +206,33 @@ public class ProjectResxAnalyzer
         }
 
         return 0;
+    }
+
+    /// <summary>
+    ///     Schreibt erst in eine temporäre Datei im selben Ordner und ersetzt dann das Original. Wird der Prozess
+    ///     währenddessen beendet, bleibt die .resx vollständig erhalten statt abgeschnitten zu werden.
+    /// </summary>
+    private static void WriteAllBytesAtomic(string filePath, byte[] content)
+    {
+        var tempPath = Path.Combine(Path.GetDirectoryName(filePath) ?? string.Empty,
+            $".{Path.GetFileName(filePath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllBytes(tempPath, content);
+            File.Replace(tempPath, filePath, null);
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException)
+        {
+            // z. B. Dateisysteme ohne Replace-Unterstützung: wie bisher direkt schreiben
+            File.WriteAllBytes(filePath, content);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
     }
 
     private static bool EndsWith(MemoryStream stream, string asciiSuffix)
@@ -318,6 +347,22 @@ public class ProjectResxAnalyzer
     public List<ResxFileInfo> EnsureSupportedLanguageFiles(List<ResxFileInfo> parsedResources, string projectDefaultLang,
         List<string> supportedLanguages, Action<string>? logInfo = null)
     {
+        return CollectNewLanguageFiles(parsedResources, projectDefaultLang, supportedLanguages, logInfo, create: true);
+    }
+
+    /// <summary>
+    ///     Wie <see cref="EnsureSupportedLanguageFiles" />, legt aber nichts an: liefert die Sprachdateien, die ein
+    ///     Lauf neu erzeugen würde (für Trockenläufe).
+    /// </summary>
+    public List<ResxFileInfo> PlanSupportedLanguageFiles(List<ResxFileInfo> parsedResources, string projectDefaultLang,
+        List<string> supportedLanguages, Action<string>? logInfo = null)
+    {
+        return CollectNewLanguageFiles(parsedResources, projectDefaultLang, supportedLanguages, logInfo, create: false);
+    }
+
+    private List<ResxFileInfo> CollectNewLanguageFiles(List<ResxFileInfo> parsedResources, string projectDefaultLang,
+        List<string> supportedLanguages, Action<string>? logInfo, bool create)
+    {
         var newFiles = new List<ResxFileInfo>();
 
         if (supportedLanguages == null || supportedLanguages.Count == 0 || parsedResources == null || parsedResources.Count == 0)
@@ -329,6 +374,12 @@ public class ProjectResxAnalyzer
         // Ressourcen in verschiedenen Ordnern wurden vermischt und neue Sprachdateien nur in einem Ordner angelegt.
         foreach (var group in parsedResources.GroupBy(GetGroupKey, StringComparer.OrdinalIgnoreCase))
         {
+            // Ohne einen einzigen übersetzbaren Text (z. B. Form.resx nur mit Icons) entstünden nur leere Sprachdateien
+            if (!group.Any(f => f.Entries.Any(e => e.HasTranslation)))
+            {
+                continue;
+            }
+
             var existingLanguages = new HashSet<string>(
                 group.Select(f => GetEffectiveLanguage(f.FilePath, projectDefaultLang)), StringComparer.OrdinalIgnoreCase);
 
@@ -347,6 +398,20 @@ public class ProjectResxAnalyzer
                 {
                     var newFileName = $"{baseName}.{targetLang}.resx";
                     var newFilePath = Path.Combine(dir, newFileName);
+
+                    // Existiert die Datei, konnte sie nur nicht gelesen werden (z. B. Merge-Konfliktmarker) –
+                    // niemals mit einem leeren Gerüst überschreiben, sonst gehen alle Übersetzungen verloren.
+                    if (File.Exists(newFilePath))
+                    {
+                        logInfo.Warning($"Language file '{newFileName}' exists but could not be read - left untouched. Fix the file and run again.");
+                        continue;
+                    }
+
+                    if (!create)
+                    {
+                        newFiles.Add(new ResxFileInfo(newFilePath));
+                        continue;
+                    }
 
                     logInfo.Info($"Creating new language file: '{newFileName}' using the header metadata from '{sourceFile.FileName}'");
 

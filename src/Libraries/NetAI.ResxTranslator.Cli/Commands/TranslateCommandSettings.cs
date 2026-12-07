@@ -23,4 +23,8 @@ public sealed class TranslateCommandSettings : CommandSettings
     [CommandOption("--json")]
     [Description("Machine-readable JSON on stdout, logs on stderr.")]
     public bool Json { get; init; }
+
+    [CommandOption("--dry-run")]
+    [Description("List the missing translations per file without calling the LLM or changing any file.")]
+    public bool DryRun { get; init; }
 }
