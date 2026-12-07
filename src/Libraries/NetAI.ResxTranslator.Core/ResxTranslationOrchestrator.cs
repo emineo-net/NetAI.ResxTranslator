@@ -22,7 +22,7 @@ public class ResxTranslationOrchestrator
         new(@"\[\s*KEY\s*:\s*(?<key>[^\]]+)\s*\]\s*(?<translation>.*)", RegexOptions.Compiled);
 
     // .NET-Formatplatzhalter ({0}, {0,-10:N2}, {name}) und printf-Platzhalter (%s, %1$d, %.2f) –
-    // fehlt oder ändert sich einer, wirft string.Format zur Laufzeit bzw. es entsteht falscher Text.
+    // fehlt oder ändert sich einer, wirft string.Format zur Laufzeit bzw. es entsteht falscher Text. 
     private static readonly Regex PlaceholderRegex =
         new(@"\{\d+(?:,\s*-?\d+)?(?::[^{}]*)?\}|\{[A-Za-z_][\w.]*\}|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdfiuxXc@]", RegexOptions.Compiled);
 
